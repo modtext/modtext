@@ -71,7 +71,7 @@ fn apply<'a>(language: &Language, block: Vec<Event<'a>>) -> Vec<Event<'a>> {
         }
     }
     match language.get(&name).and_then(|p| p.rewrite_fn()) {
-        Some(rewrite) => rewrite(out),
+        Some(rewrite) => rewrite(out, language),
         None => out,
     }
 }

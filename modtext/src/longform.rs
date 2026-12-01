@@ -53,15 +53,32 @@ pub fn write<'a, W: io::Write>(
 ) -> Result<(), Error> {
     let mut balance = Balance::default();
     let mut stack: Vec<Frame> = Vec::new();
-    // The last character written in the current run of text, which decides escaping.
-    let mut previous: Option<char> = None;
     let mut buffer = String::new();
+    let mut pending = String::new();
 
     for event in events {
         match &event {
             Event::Start(_) => balance.start()?,
             Event::Text(_) => balance.text()?,
             Event::End => balance.end()?,
+        }
+        if !matches!(event, Event::Text(_)) && !pending.is_empty() {
+            if let Some(frame) = stack.last_mut() {
+                frame.children += 1;
+                buffer.clear();
+                if frame.raw {
+                    for c in pending.chars() {
+                        if matches!(c, '\\' | '{' | '}') {
+                            buffer.push('\\');
+                        }
+                        buffer.push(c);
+                    }
+                } else {
+                    crate::format::escape_text(language, &pending, &mut buffer);
+                }
+                out.write_all(buffer.as_bytes())?;
+            }
+            pending.clear();
         }
         match event {
             Event::Start(tag) => {
@@ -84,26 +101,10 @@ pub fn write<'a, W: io::Write>(
                     container: language.body(&tag.processor) == Body::Blocks,
                     children: 0,
                 });
-                previous = None;
             }
-            Event::Text(text) => {
-                let Some(frame) = stack.last_mut() else {
-                    continue;
-                };
-                frame.children += 1;
-                buffer.clear();
-                if frame.raw {
-                    for c in text.chars() {
-                        if matches!(c, '\\' | '{' | '}') {
-                            buffer.push('\\');
-                        }
-                        buffer.push(c);
-                    }
-                } else {
-                    write_text(&text, language, &mut previous, &mut buffer);
-                }
-                out.write_all(buffer.as_bytes())?;
-            }
+            // A run of text is written as a whole, however many events it arrives in, so
+            // that the same document is always written the same way.
+            Event::Text(text) => pending.push_str(&text),
             Event::End => {
                 let Some(frame) = stack.pop() else {
                     continue;
@@ -116,7 +117,6 @@ pub fn write<'a, W: io::Write>(
                     }
                     out.write_all(b"}")?;
                 }
-                previous = None;
             }
         }
     }
@@ -163,27 +163,4 @@ pub(crate) fn write_tag(tag: &Tag, out: &mut String) {
         out.push(']');
     }
     out.push('{');
-}
-
-/// Write text so that the parser reads every character back literally.  Style symbols are only
-/// escaped where they could otherwise open a style.
-fn write_text(text: &str, language: &Language, previous: &mut Option<char>, out: &mut String) {
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let escape = match c {
-            '\\' | '%' | '{' | '}' => true,
-            _ if !c.is_ascii() => false,
-            _ if language.verbatim().is_some_and(|(symbol, _)| symbol == c as u8) => true,
-            _ if language.delimiter(c as u8).is_some() => {
-                let before_ok = previous.is_none_or(|p| !p.is_alphanumeric());
-                before_ok && chars.peek().is_none_or(|n| !n.is_whitespace())
-            }
-            _ => false,
-        };
-        if escape {
-            out.push('\\');
-        }
-        out.push(c);
-        *previous = Some(c);
-    }
 }

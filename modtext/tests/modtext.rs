@@ -1,5 +1,5 @@
 use modtext::html::{self, Handling};
-use modtext::module::{LanguageError, Sugar};
+use modtext::module::{Capture, LanguageError, ParamKind, Part, Sugar};
 use modtext::{format, ir, longform, standard, Diagnostics, Doc, Event, Language};
 use modtext::{Module, Param, Parser};
 use modtext::{Processor, StreamError};
@@ -184,7 +184,7 @@ fn a_list_can_have_its_numbers_generated() {
 #[test]
 fn a_processor_can_rewrite_its_blocks_without_seeing_formatted_output() {
     // Shouting changes the text and leaves the structure inside it alone.
-    fn shout<'a>(block: Vec<Event<'a>>) -> Vec<Event<'a>> {
+    fn shout<'a>(block: Vec<Event<'a>>, _: &Language) -> Vec<Event<'a>> {
         let last = block.len() - 1;
         let inside = block.into_iter().enumerate().filter(|(i, _)| *i != 0 && *i != last);
         inside
@@ -338,7 +338,7 @@ fn a_module_adds_processors_and_their_shorthand_to_the_language() {
     let extras = Module::new("extras")
         .with(
             Processor::inline("Sup")
-                .sugar(Sugar::Delimiter { symbol: '^', params: vec![] })
+                .sugar(Sugar::delimiter("^", []))
                 .html(|_, _| Ok(Handling::wrap("<sup>", "</sup>"))),
         )
         .with(Processor::block("Aside").html(|_, _| Ok(Handling::wrap("<aside>", "</aside>\n"))));
@@ -374,20 +374,17 @@ fn shorthand_exists_only_if_a_module_provides_it() {
 #[test]
 fn modules_which_disagree_cannot_form_a_language() {
     let clash = |processor| Language::new(standard::modules().into_iter().chain([Module::new("x").with(processor)])).err();
-    let star = Sugar::Delimiter { symbol: '*', params: vec![] };
+    let star = Sugar::delimiter("*", []);
     assert_eq!(
         clash(Processor::inline("Strong").sugar(star)),
-        Some(LanguageError::SugarConflict("the symbol `*`".into()))
+        Some(LanguageError::SugarConflict("the shorthand `*`...`*`".into()))
     );
     assert_eq!(
         clash(Processor::inline("Style")),
         Some(LanguageError::DuplicateProcessor("Style".into()))
     );
-    let percent = Sugar::Delimiter { symbol: '%', params: vec![] };
-    assert_eq!(
-        clash(Processor::inline("Percent").sugar(percent)),
-        Some(LanguageError::InvalidSymbol('%'))
-    );
+    let percent = clash(Processor::inline("Percent").sugar(Sugar::delimiter("%", [])));
+    assert!(matches!(percent, Some(LanguageError::BadShorthand(name, _)) if name == "Percent"));
     assert_eq!(Language::new([standard::styles()]).err(), Some(LanguageError::NoDocument));
 }
 
@@ -519,4 +516,155 @@ fn html_in_a_document_is_written_as_html_and_escaped_text_is_shown() {
         "<p>a <b>bold</b> and <span data-escaped>&lt;i&gt;shown&lt;/i&gt;</span></p>\n\
          <div class=\"x\">\n  kept & as is\n</div>\n"
     );
+}
+
+/// A module of shorthand none of whose forms the parser was ever told about.
+fn web() -> Module {
+    let address = |tag: &modtext::Tag| match tag.params.as_slice() {
+        [Param::Str(address) | Param::Symbol(address)] => Ok(html::escape(address).into_owned()),
+        _ => Err("needs one parameter".to_string()),
+    };
+    Module::new("web")
+        .with(
+            // [text](address)
+            Processor::inline("Ref")
+                .params([ParamKind::Str])
+                .sugar(Sugar::text([Part::Lit("["), Part::Body, Part::Lit("]("), Part::Param(Capture::Str), Part::Lit(")")]))
+                .html(move |tag, _| Ok(Handling::wrap(format!("<a href=\"{}\">", address(tag)?), "</a>"))),
+        )
+        .with(
+            // ![description](address)
+            Processor::inline("Pic")
+                .params([ParamKind::Str])
+                .sugar(Sugar::text([Part::Lit("!["), Part::Body, Part::Lit("]("), Part::Param(Capture::Str), Part::Lit(")")]))
+                .html(move |tag, _| {
+                    Ok(Handling::TextOnly {
+                        open: format!("<img src=\"{}\" alt=\"", address(tag)?).into(),
+                        close: "\">".into(),
+                    })
+                }),
+        )
+        .with(
+            // [^name], which has no body at all
+            Processor::inline("Note")
+                .params([ParamKind::Name])
+                .sugar(Sugar::text([Part::Lit("[^"), Part::Param(Capture::Symbol), Part::Lit("]")]))
+                .html(move |tag, _| Ok(Handling::wrap(format!("<sup>{}</sup>", address(tag)?), ""))),
+        )
+        .with(
+            // ==text==, with a symbol of two characters
+            Processor::inline("Mark")
+                .sugar(Sugar::delimiter("==", []))
+                .html(|_, _| Ok(Handling::wrap("<mark>", "</mark>"))),
+        )
+        .with(
+            // A line which is nothing but ---
+            Processor::block("Divider")
+                .sugar(Sugar::line([Part::Lit("---")]))
+                .html(|_, _| Ok(Handling::wrap("<hr>\n", ""))),
+        )
+        .with(
+            // > text
+            Processor::block("Aside")
+                .sugar(Sugar::line([Part::Lit("> "), Part::Body]))
+                .html(|_, _| Ok(Handling::wrap("<aside>", "</aside>\n"))),
+        )
+        .with(
+            // @name: text, a line with a parameter written in it
+            Processor::block("Key")
+                .params([ParamKind::Name])
+                .sugar(Sugar::line([Part::Lit("@"), Part::Param(Capture::Symbol), Part::Lit(": "), Part::Body]))
+                .html(move |tag, _| Ok(Handling::wrap(format!("<p class=\"{}\">", address(tag)?), "</p>\n"))),
+        )
+}
+
+fn with_web() -> Language {
+    Language::new(standard::modules().into_iter().chain([web()])).unwrap()
+}
+
+#[test]
+fn a_module_can_define_forms_of_shorthand_the_parser_was_never_told_about() {
+    let language = with_web();
+    let src = "See [the *docs*](https://example.com/a_(b\\)) and ![a cat](cat.png), a note[^n1], ==marked== text.\n\n\
+               ---\n\n> quoted /words/\n\n@author: Ada *L*\n";
+    let diagnostics = Diagnostics::new();
+    assert_eq!(
+        html::to_string(language.parse(src, &diagnostics), &language).unwrap(),
+        "<p>See <a href=\"https://example.com/a_(b)\">the <strong>docs</strong></a> and \
+         <img src=\"cat.png\" alt=\"a cat\">, a note<sup>n1</sup>, <mark>marked</mark> text.</p>\n\
+         <hr>\n<aside>quoted <em>words</em></aside>\n<p class=\"author\">Ada <strong>L</strong></p>\n"
+    );
+    assert!(diagnostics.is_empty(), "{:?}", problems(src, &diagnostics));
+    assert_eq!(
+        longform::to_string(language.parse(src, &diagnostics), &language).unwrap(),
+        "%Paragraph{See %Ref[\"https://example.com/a_(b)\"]{the %Style[bold]{docs}} and %Pic[\"cat.png\"]{a cat}, \
+         a note%Note[n1]{}, %Mark{marked} text.}\n\n%Divider{}\n\n%Aside{quoted %Style[italic]{words}}\n\n\
+         %Key[author]{Ada %Style[bold]{L}}\n"
+    );
+    // The printer writes the same shorthand back, from the same definitions.
+    assert_eq!(format::to_string(language.parse(src, &diagnostics), &language).unwrap(), src);
+}
+
+#[test]
+fn text_which_only_looks_like_module_shorthand_is_left_alone_and_written_back_safely() {
+    let language = with_web();
+    let diagnostics = Diagnostics::new();
+    let render = |src: &str| html::to_string(language.parse(src, &diagnostics), &language).unwrap();
+    assert_eq!(
+        render("a [bracket] and (parentheses), wow! and a ] ( apart, 2 == 2, a ==b and [^not a name]"),
+        "<p>a [bracket] and (parentheses), wow! and a ] ( apart, 2 == 2, a ==b and [^not a name]</p>\n"
+    );
+    assert_eq!(render("\\[not](a link) and [one](with \\) in it)"), "<p>[not](a link) and <a href=\"with ) in it\">one</a></p>\n");
+    // A body is closed by the nearest thing which could close it.
+    assert_eq!(render("[a [b](c) d"), "<p>[a <a href=\"c\">b</a> d</p>\n");
+    assert_eq!(render("[a ![b](c) d](e)"), "<p><a href=\"e\">a <img src=\"c\" alt=\"b\"> d</a></p>\n");
+
+    // Whatever text a document holds, the printer writes it so that it reads back as text.
+    for text in ["[x](y) ![x](y) [^n] ==m== ](", "--- not alone", "wow!", "x]", "a [b"] {
+        let mut builder = modtext::DocBuilder::new();
+        builder.start("Document", &[]).unwrap();
+        builder.start("Paragraph", &[]).unwrap();
+        builder.text(text).unwrap();
+        builder.start("Ref", &[Param::Str("u)v\\w".into())]).unwrap();
+        builder.text(text).unwrap();
+        builder.end().unwrap();
+        builder.end().unwrap();
+        builder.end().unwrap();
+        let stored = builder.finish().unwrap();
+        let doc = Doc::from_bytes(&stored).unwrap();
+        let written = format::to_string(doc.events(), &language).unwrap();
+        assert!(ir::build(language.parse(&written, &diagnostics)).unwrap() == stored, "{text:?} written as {written:?}");
+        assert!(written.contains("]("), "the link is still written as shorthand: {written}");
+    }
+    assert!(diagnostics.is_empty());
+
+    // Unfinished shorthand costs no more than finished shorthand does.
+    for unit in ["[", "](", "[a](", "[^", "![", "==a ", "[a](b) "] {
+        render(&unit.repeat(20_000));
+    }
+}
+
+#[test]
+fn shorthand_which_could_not_be_read_is_refused_when_the_language_is_made() {
+    let refused = |processor: Processor| match Language::new(standard::modules().into_iter().chain([Module::new("x").with(processor)])) {
+        Err(LanguageError::BadShorthand(name, why)) => Some((name, why)),
+        _ => None,
+    };
+    let x = || Processor::inline("X");
+    for bad in [
+        Sugar::text([Part::Body, Part::Lit("!")]),
+        Sugar::text([Part::Lit("a"), Part::Body, Part::Lit("a")]),
+        Sugar::text([Part::Lit("<"), Part::Param(Capture::Str)]),
+        Sugar::text([Part::Lit("<"), Part::Body]),
+        Sugar::text([Part::Lit("<"), Part::Param(Capture::Str), Part::Lit(">"), Part::Body, Part::Lit("!")]),
+        Sugar::text([Part::Lit("<"), Part::Param(Capture::Str), Part::Param(Capture::Str), Part::Lit(">")]),
+        Sugar::line([Part::Body]),
+        Sugar::line([Part::Lit(">"), Part::Body, Part::Lit("<")]),
+    ] {
+        assert!(refused(x().sugar(bad.clone())).is_some_and(|(name, _)| name == "X"), "{bad:?}");
+    }
+    let (_, why) = refused(x().sugar(Sugar::text([Part::Lit("<"), Part::Param(Capture::Str)]))).unwrap();
+    assert_eq!(why, "a parameter or body must be followed by a literal");
+    // A processor which holds blocks cannot be written within text.
+    assert!(refused(x().body(modtext::module::Body::Blocks).sugar(Sugar::delimiter("^", []))).is_some());
 }

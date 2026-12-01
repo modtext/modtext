@@ -53,7 +53,14 @@ blocks may appear, how their bodies are read, which parameters they take, which
 shorthand stands for them, how they are rewritten and how they are rendered.  A
 module is a named group of processors, and a language is a set of modules.
 
-The parser takes its table of shorthand from the language, the check pass takes
+Shorthand is part of that definition, and the parser knows none of its own.  A
+processor describes each of its shorthands as a pattern: the text which is
+written exactly, where the body goes, and where parameters are written.  A
+pattern is either within text or a whole line.  Bold is a pattern, and so is a
+heading; a module which wants a link written with brackets and parentheses, or a
+line of dashes for a rule, writes a pattern for it in the same way.
+
+The parser reads whatever patterns the language holds, the check pass takes
 its rules from the language, and the renderer takes its output from the
 language.  They cannot disagree about a processor, and a set of modules which
 disagree with each other (two claiming the same symbol, say) is refused before

@@ -9,7 +9,7 @@
 use crate::diagnostics::Diagnostics;
 use crate::event::{normalized, Balance, Event, Param, Span, Tag};
 use crate::longform::{self, Error};
-use crate::module::{Body, Language, Level};
+use crate::module::{literal_after, Body, Language, Level, LineRule, Part, TextRule};
 use crate::parser;
 use std::borrow::Cow;
 use std::io;
@@ -82,19 +82,9 @@ impl Printer<'_> {
             let text = self.lines(children, false)?;
             return (!text.is_empty()).then_some(text);
         }
-        if let Some((symbol, max, _)) = language.prefix().filter(|(.., n)| *n == name) {
-            if let [Param::Int(level)] = tag.params.as_slice() {
-                let mut text = String::new();
-                self.inline(children, &mut text);
-                let fits = (1..=max as i64).contains(level) && !text.contains('\n');
-                let marks = (symbol as char).to_string().repeat(*level as usize);
-                return (fits && text == text.trim()).then(|| format!("{marks} {text}"));
-            }
-        }
-        if let Some((symbol, _)) = language.line().filter(|(_, n)| *n == name) {
-            let text = text_of(children).filter(|t| !t.contains('\n') && tag.params.is_empty())?;
-            let symbol = symbol as char;
-            return Some(if text.is_empty() { symbol.to_string() } else { format!("{symbol} {text}") });
+        let mut lines = language.line_rules().iter().filter(|rule| rule.processor == name);
+        if let Some(line) = lines.find_map(|rule| self.line(rule, tag, children)) {
+            return Some(line);
         }
         if let Some((fence, _)) = language.fence().filter(|(_, n)| *n == name) {
             let info = match tag.params.as_slice() {
@@ -140,6 +130,130 @@ impl Printer<'_> {
         None
     }
 
+    /// A block written as one of its processor's shorthands for a whole line, if it can be.
+    fn line(&self, rule: &LineRule, tag: &Tag, children: &[Node]) -> Option<String> {
+        let mut params = tag.params.iter();
+        let mut out = String::new();
+        let mut has_body = false;
+        for part in &rule.parts {
+            match part {
+                Part::Lit(literal) => out.push_str(literal),
+                Part::Count { symbol, max } => match params.next()? {
+                    Param::Int(count) if (1..=*max as i64).contains(count) => {
+                        out.extend(std::iter::repeat_n(*symbol, *count as usize));
+                    }
+                    _ => return None,
+                },
+                Part::Param(capture) => {
+                    out.push_str(&capture.write(params.next()?).filter(|text| !text.contains('\n'))?);
+                }
+                Part::Given(given) => {
+                    if params.next()? != given {
+                        return None;
+                    }
+                }
+                Part::Body if rule.raw => {
+                    has_body = true;
+                    let text = text_of(children).filter(|text| !text.contains('\n'))?;
+                    // A space sets the body apart, and is not part of it.
+                    if !text.is_empty() {
+                        out.push(' ');
+                        out.push_str(&text);
+                    }
+                }
+                Part::Body => {
+                    has_body = true;
+                    let mut text = String::new();
+                    self.inline(children, &mut text);
+                    if text.contains('\n') || text != text.trim() {
+                        return None;
+                    }
+                    out.push_str(&text);
+                }
+            }
+        }
+        (params.next().is_none() && (has_body || children.is_empty())).then_some(out)
+    }
+
+    /// Write a block as one of its processor's shorthands within text, if it can be.  Whether
+    /// it can is settled before anything is written.
+    fn shorthand(&self, rule: &TextRule, tag: &Tag, children: &[Node], after_ok: bool, out: &mut String) -> bool {
+        let mut params = tag.params.iter();
+        let mut written = Vec::new();
+        for part in &rule.parts {
+            match part {
+                Part::Given(given) => {
+                    if !params.next().is_some_and(|param| param == given) {
+                        return false;
+                    }
+                }
+                Part::Param(capture) => match params.next().and_then(|param| capture.write(param)) {
+                    Some(text) if !text.contains('\n') => written.push(text),
+                    _ => return false,
+                },
+                Part::Count { .. } => return false,
+                Part::Lit(_) | Part::Body => {}
+            }
+        }
+        if params.next().is_some() {
+            return false;
+        }
+        let body_at = rule.rest.iter().position(|part| *part == Part::Body);
+        let mut raw_body = None;
+        if rule.close.is_none() {
+            match (body_at, text_of(children)) {
+                (None, _) if children.is_empty() => {}
+                // Raw text cannot hold whatever ends it, and there must be some.
+                (Some(at), Some(text))
+                    if !text.is_empty() && literal_after(&rule.rest[at + 1..]).is_some_and(|l| !text.contains(l)) =>
+                {
+                    raw_body = Some(text);
+                }
+                _ => return false,
+            }
+        } else if rule.flanking {
+            // The same conditions the parser puts on where such a shorthand opens and closes.
+            let before_ok = out.chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let edge = |node: Option<&Node>, first: bool| match node {
+                Some(Node::Text(text)) => {
+                    let c = if first { text.chars().next() } else { text.chars().next_back() };
+                    c.is_some_and(|c| !c.is_whitespace())
+                }
+                Some(Node::Block(..)) => true,
+                None => false,
+            };
+            if !(before_ok && after_ok && edge(children.first(), true) && edge(children.last(), false)) {
+                return false;
+            }
+        }
+
+        out.push_str(rule.open);
+        if let Some(close) = rule.close {
+            self.inline(children, out);
+            out.push_str(close);
+        }
+        let mut written = written.into_iter();
+        for (index, part) in rule.rest.iter().enumerate() {
+            match part {
+                Part::Lit(literal) => out.push_str(literal),
+                Part::Param(_) => {
+                    // A backslash keeps whatever ends the parameter from ending it early.
+                    let value = written.next().unwrap_or_default();
+                    let until = literal_after(&rule.rest[index + 1..]).unwrap_or("\\");
+                    for (at, c) in value.char_indices() {
+                        if c == '\\' || value[at..].starts_with(until) {
+                            out.push('\\');
+                        }
+                        out.push(c);
+                    }
+                }
+                Part::Body => out.push_str(raw_body.as_deref().unwrap_or_default()),
+                Part::Given(_) | Part::Count { .. } => {}
+            }
+        }
+        true
+    }
+
     /// Text which runs over lines, with anything at the start of a line which would be read as
     /// the start of something else escaped.  In a list every line is at risk of being read as a
     /// new item; in a paragraph only the first is.
@@ -161,9 +275,8 @@ impl Printer<'_> {
             if index > 0 {
                 out.push('\n');
             }
-            let starts_something = parser::fenced(language, line).is_some()
-                || parser::prefixed(language, line).is_some()
-                || parser::line_block(language, line).is_some();
+            let starts_something =
+                parser::fenced(language, line).is_some() || language.match_line(line).is_some();
             let marker = language.list().is_some()
                 && (in_list || index == 0)
                 && !(in_list && index == 0)
@@ -221,45 +334,14 @@ impl Printer<'_> {
                 }
                 Node::Block(tag, children) => (tag, children),
             };
-            if let Some(symbol) = language.delimiter_for(&tag.processor, &tag.params) {
-                // The same conditions the parser puts on a symbol opening and closing.
-                let before_ok = out.chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-                let after_ok = match nodes.get(index + 1) {
-                    Some(Node::Text(text)) => text.chars().next().is_some_and(|c| !c.is_alphanumeric()),
-                    _ => true,
-                };
-                let edge = |node: Option<&Node>, first: bool| match node {
-                    Some(Node::Text(text)) => {
-                        let c = if first { text.chars().next() } else { text.chars().next_back() };
-                        c.is_some_and(|c| !c.is_whitespace())
-                    }
-                    Some(Node::Block(..)) => true,
-                    None => false,
-                };
-                if before_ok && after_ok && edge(children.first(), true) && edge(children.last(), false) {
-                    out.push(symbol);
-                    self.inline(children, out);
-                    out.push(symbol);
-                    continue;
-                }
-            }
-            if let Some((symbol, _)) = language.verbatim().filter(|(_, n)| *n == tag.processor) {
-                let symbol = symbol as char;
-                let name = match tag.params.as_slice() {
-                    [] => Some(None),
-                    [Param::Symbol(name)] if parser::is_ident(name) => Some(Some(name)),
-                    _ => None,
-                };
-                let text = text_of(children).filter(|t| !t.is_empty() && !t.contains(symbol));
-                if let (Some(name), Some(text)) = (name, text) {
-                    out.push(symbol);
-                    if let Some(name) = name {
-                        out.push_str(&format!("[{name}] "));
-                    }
-                    out.push_str(&text);
-                    out.push(symbol);
-                    continue;
-                }
+            // Whether what follows could be the end of a word.
+            let after_ok = match nodes.get(index + 1) {
+                Some(Node::Text(text)) => text.chars().next().is_some_and(|c| !c.is_alphanumeric()),
+                _ => true,
+            };
+            let mut rules = language.text_rules().iter().filter(|rule| rule.processor == tag.processor);
+            if rules.any(|rule| self.shorthand(rule, tag, children, after_ok, out)) {
+                continue;
             }
             self.explicit(tag, children, out);
         }
@@ -267,36 +349,46 @@ impl Printer<'_> {
 
     /// Text, with every character which could be read as markup escaped.
     fn text(&self, text: &str, out: &mut String) {
-        let language = self.language;
-        let mut previous = out.chars().next_back();
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            // At the end of the run what follows is not known, so the worst is assumed.
-            let next = chars.peek().copied();
-            let escape = match c {
-                '\\' | '{' | '}' => true,
-                // Only a name and then parameters make a block: a brace would be escaped.
-                '%' => {
-                    let mut rest = chars.clone().skip_while(|c| c.is_alphanumeric() || "_-".contains(*c));
-                    next.is_some_and(char::is_alphabetic) && rest.next() == Some('[')
-                }
-                _ if !c.is_ascii() => false,
-                _ if language.verbatim().is_some_and(|(symbol, _)| symbol == c as u8) => true,
-                _ if language.delimiter(c as u8).is_some() => {
-                    let opens = previous.is_none_or(|p| !p.is_alphanumeric())
-                        && next.is_none_or(|n| !n.is_whitespace());
-                    let closes = previous.is_none_or(|p| !p.is_whitespace())
-                        && next.is_none_or(|n| !n.is_alphanumeric());
-                    opens || closes
-                }
-                _ => false,
-            };
-            if escape {
-                out.push('\\');
+        escape_text(self.language, text, out);
+    }
+}
+
+/// Write text so that the parser reads every character back literally.  What came before it
+/// is taken from the end of `out`.
+pub(crate) fn escape_text(language: &Language, text: &str, out: &mut String) {
+    let mut previous = out.chars().next_back();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        let escape = match c {
+            '\\' | '{' | '}' => true,
+            // Only a name and then parameters make a block: a brace would be escaped.
+            '%' => {
+                let mut following = after.chars().skip_while(|c| c.is_alphanumeric() || "_-".contains(*c));
+                after.chars().next().is_some_and(char::is_alphabetic) && following.next() == Some('[')
             }
-            out.push(c);
-            previous = Some(c);
+            _ if !c.is_ascii() => false,
+            _ => language.text_rules().iter().any(|rule| {
+                let symbol = |literal: &str, flanking: bool| {
+                    // At the end of the run what follows is not known, so the worst is assumed.
+                    if !(rest.starts_with(literal) || literal.starts_with(rest)) {
+                        return false;
+                    }
+                    let next = rest.get(literal.len()..).and_then(|after| after.chars().next());
+                    let opens = previous.is_none_or(|p| !p.is_alphanumeric()) && next.is_none_or(|n| !n.is_whitespace());
+                    let closes = previous.is_none_or(|p| !p.is_whitespace()) && next.is_none_or(|n| !n.is_alphanumeric());
+                    !flanking || opens || closes
+                };
+                symbol(rule.open, rule.flanking && rule.close.is_some())
+                    || rule.close.is_some_and(|close| symbol(close, rule.flanking))
+            }),
+        };
+        if escape {
+            out.push('\\');
         }
+        out.push(c);
+        previous = Some(c);
+        rest = after;
     }
 }
 

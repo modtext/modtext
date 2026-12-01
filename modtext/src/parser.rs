@@ -10,8 +10,8 @@
 use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Span};
 use std::borrow::Cow;
-use crate::module::{Body, Language, Level};
-use std::collections::VecDeque;
+use crate::module::{literal_after, params_of, Body, Language, Level, Part};
+use std::collections::{HashMap, VecDeque};
 
 /// How deeply blocks and styles may nest.
 pub const MAX_NESTING: usize = 128;
@@ -106,17 +106,19 @@ impl<'a> Parser<'a> {
                 p.out.push(Event::Text(Cow::Borrowed(content)));
             }
             p.out.push(Event::End);
-        } else if let Some((level, text, name)) = prefixed(language, line) {
-            let params = vec![Param::Int(level as i64)];
-            p.out.push(Event::start(name, params, line_span));
-            let at = offset(src, text);
-            p.run(at, at + text.len(), 1);
-            p.out.push(Event::End);
-            self.pos = next;
-        } else if let Some((text, name)) = line_block(language, line) {
-            p.out.push(Event::start(name, vec![], line_span));
-            if !text.is_empty() {
-                p.out.push(Event::Text(Cow::Borrowed(text)));
+        } else if let Some(found) = language.match_line(line) {
+            p.out.push(Event::start(found.rule.processor.as_str(), found.params, line_span));
+            match found.body {
+                Some(body) if found.rule.raw => {
+                    if !body.is_empty() {
+                        p.out.push(Event::Text(Cow::Borrowed(body)));
+                    }
+                }
+                Some(body) => {
+                    let at = offset(src, body);
+                    p.run(at, at + body.len(), 1);
+                }
+                None => {}
             }
             p.out.push(Event::End);
             self.pos = next;
@@ -270,27 +272,11 @@ pub(crate) fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a s
     Some((line.strip_prefix(fence)?, fence, name))
 }
 
-/// A line with a counted prefix: the count, the text after it, and the processor.
-pub(crate) fn prefixed<'a>(language: &'a Language, line: &'a str) -> Option<(usize, &'a str, &'a str)> {
-    let (symbol, max, name) = language.prefix()?;
-    let level = line.bytes().take_while(|&b| b == symbol).count();
-    let rest = &line[level..];
-    ((1..=max).contains(&level) && rest.starts_with(' ')).then(|| (level, rest.trim(), name))
-}
-
-/// A line which is a block by its first symbol: the rest of the line, and the processor.
-pub(crate) fn line_block<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'a str)> {
-    let (symbol, name) = language.line()?;
-    let text = line.strip_prefix(symbol as char)?;
-    Some((text.strip_prefix(' ').unwrap_or(text), name))
-}
-
 /// Whether a line carries on the paragraph or list before it.
 fn continues(language: &Language, line: &str) -> bool {
     !line.trim().is_empty()
         && fenced(language, line).is_none()
-        && prefixed(language, line).is_none()
-        && line_block(language, line).is_none()
+        && language.match_line(line).is_none()
 }
 
 pub(crate) fn is_ident(s: &str) -> bool {
@@ -342,11 +328,12 @@ enum End {
     Brace,
 }
 
-/// A style symbol which may yet turn out to open a style.
+/// The opening literal of a shorthand which may yet turn out to open one.
+#[derive(Clone, Copy)]
 struct Opener {
-    symbol: u8,
+    open: &'static str,
     at: usize,
-    /// Index in `out` of the text event holding the symbol, replaced by a `Start` if it pairs.
+    /// Index in `out` of the text event holding the literal, replaced by a `Start` if it pairs.
     event: usize,
 }
 
@@ -359,8 +346,11 @@ struct Inline<'a> {
     limit: usize,
     /// How many blocks enclose the current position.
     depth: usize,
-    /// Style symbols still waiting for a closer, innermost last.
+    /// Opening literals still waiting to be closed, innermost last.
     open: Vec<Opener>,
+    /// Stretches of the text known not to hold a literal, so that none is searched twice.  The
+    /// flag is whether the search was through raw text.
+    absent: HashMap<(&'static str, bool), (usize, usize)>,
     /// The offset of a block whose problem has already been reported.
     quiet: Option<usize>,
     out: Vec<Event<'a>>,
@@ -376,6 +366,7 @@ impl<'a> Inline<'a> {
             limit: 0,
             depth: 0,
             open: Vec::new(),
+            absent: HashMap::new(),
             quiet: None,
             out: Vec::new(),
         }
@@ -388,6 +379,7 @@ impl<'a> Inline<'a> {
         self.limit = end;
         self.depth = depth;
         self.open.clear();
+        self.absent.clear();
         self.nodes(End::Limit);
     }
 
@@ -444,14 +436,155 @@ impl<'a> Inline<'a> {
         self.out.push(Event::Text(Cow::Borrowed(&src[start..end])));
     }
 
-    fn is_opener(&self) -> bool {
-        let before_ok = self.char_before(self.pos).is_none_or(|c| !c.is_alphanumeric());
-        before_ok && self.char_at(self.pos + 1).is_some_and(|c| !c.is_whitespace())
+    /// Whether a literal `len` long at `at` is where a word could begin.
+    fn opens(&self, at: usize, len: usize) -> bool {
+        let before_ok = self.char_before(at).is_none_or(|c| !c.is_alphanumeric());
+        before_ok && self.char_at(at + len).is_some_and(|c| !c.is_whitespace())
     }
 
-    fn is_closer(&self) -> bool {
-        let before_ok = self.char_before(self.pos).is_some_and(|c| !c.is_whitespace());
-        before_ok && self.char_at(self.pos + 1).is_none_or(|c| !c.is_alphanumeric())
+    /// Whether a literal `len` long at `at` is where a word could end.
+    fn closes(&self, at: usize, len: usize) -> bool {
+        let before_ok = self.char_before(at).is_some_and(|c| !c.is_whitespace());
+        before_ok && self.char_at(at + len).is_none_or(|c| !c.is_alphanumeric())
+    }
+
+    /// Where `literal` next appears at or after `from`.  In raw text that is anywhere in what
+    /// is left; otherwise it is on the same line and not straight after a backslash.
+    fn find(&mut self, literal: &'static str, from: usize, raw: bool) -> Option<usize> {
+        let src = self.src;
+        if let Some(&(start, end)) = self.absent.get(&(literal, raw)) {
+            if (start..end).contains(&from) {
+                return None;
+            }
+        }
+        let bound = match raw {
+            true => self.limit,
+            false => src[from..self.limit].find('\n').map_or(self.limit, |i| from + i),
+        };
+        let text = &src[from..bound];
+        let found = if raw {
+            text.find(literal)
+        } else {
+            let mut at = 0;
+            loop {
+                match text[at..].find(['\\', literal.as_bytes()[0] as char]) {
+                    Some(i) if text[at + i..].starts_with('\\') => {
+                        let escaped = text[at + i + 1..].chars().next().map_or(0, char::len_utf8);
+                        at += i + 1 + escaped;
+                    }
+                    Some(i) if text[at + i..].starts_with(literal) => break Some(at + i),
+                    Some(i) => at += i + 1,
+                    None => break None,
+                }
+            }
+        };
+        if found.is_none() {
+            self.absent.insert((literal, raw), (from, bound));
+        }
+        found.map(|i| from + i)
+    }
+
+    /// Read the parts of a shorthand which are not markup, from `from`.  Returns the
+    /// parameters written, the body if there is one, and where the shorthand ends.
+    fn read_parts(&mut self, parts: &[Part], from: usize) -> Option<(Vec<Param<'a>>, Option<&'a str>, usize)> {
+        let src = self.src;
+        let mut at = from;
+        let mut written = Vec::new();
+        let mut body = None;
+        for (index, part) in parts.iter().enumerate() {
+            match part {
+                Part::Lit(literal) => {
+                    if !src[at..self.limit].starts_with(literal) {
+                        return None;
+                    }
+                    at += literal.len();
+                }
+                Part::Given(_) | Part::Count { .. } => {}
+                Part::Param(capture) => {
+                    let end = self.find(literal_after(&parts[index + 1..])?, at, false)?;
+                    let text = &src[at..end];
+                    let text = if text.contains('\\') {
+                        let mut unescaped = String::with_capacity(text.len());
+                        let mut chars = text.chars();
+                        while let Some(c) = chars.next() {
+                            unescaped.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+                        }
+                        Cow::Owned(unescaped)
+                    } else {
+                        Cow::Borrowed(text)
+                    };
+                    written.push(capture.read(text)?);
+                    at = end;
+                }
+                Part::Body => {
+                    let end = self.find(literal_after(&parts[index + 1..])?, at, true)?;
+                    if end == at {
+                        return None;
+                    }
+                    body = Some(&src[at..end]);
+                    at = end;
+                }
+            }
+        }
+        Some((written, body, at))
+    }
+
+    /// Read the shorthand which closes or opens at the current position, if one does.
+    fn shorthand(&mut self, scope: usize) -> bool {
+        let language = self.language;
+        let src = self.src;
+        let at = self.pos;
+        let text = &src[at..self.limit];
+        let first = text.as_bytes()[0];
+
+        // A literal which closes a body pairs with the nearest thing it could close.
+        for close in language.closers(first).iter().filter(|close| text.starts_with(**close)) {
+            for index in (scope..self.open.len()).rev() {
+                let Opener { open, at: opened, event } = self.open[index];
+                let Some(rule) = language.wrapping(open, close) else {
+                    continue;
+                };
+                if rule.flanking && !(opened + open.len() < at && self.closes(at, close.len())) {
+                    continue;
+                }
+                let Some((written, _, end)) = self.read_parts(&rule.rest, at + close.len()) else {
+                    continue;
+                };
+                // Anything opened inside and still waiting stays plain text.
+                self.open.truncate(index);
+                let params = params_of(&rule.parts, written);
+                self.out[event] = Event::start(rule.processor.as_str(), params, Span::new(opened, end));
+                self.out.push(Event::End);
+                self.pos = end;
+                return true;
+            }
+        }
+
+        for rule in language.openers(first).filter(|rule| text.starts_with(rule.open)) {
+            let len = rule.open.len();
+            if rule.close.is_some() {
+                if (rule.flanking && !self.opens(at, len)) || self.depth + self.open.len() >= MAX_NESTING {
+                    continue;
+                }
+                self.open.push(Opener {
+                    open: rule.open,
+                    at,
+                    event: self.out.len(),
+                });
+                self.out.push(Event::Text(Cow::Borrowed(&src[at..at + len])));
+                self.pos = at + len;
+                return true;
+            }
+            if let Some((written, body, end)) = self.read_parts(&rule.rest, at + len) {
+                let params = params_of(&rule.parts, written);
+                self.out.push(Event::start(rule.processor.as_str(), params, Span::new(at, end)));
+                self.out.extend(body.map(|body| Event::Text(Cow::Borrowed(body))));
+                self.out.push(Event::End);
+                self.pos = end;
+                return true;
+            }
+        }
+        false
     }
 
     /// Parse up to `end`.  Returns whether `end` was reached before the text ran out.
@@ -494,41 +627,8 @@ impl<'a> Inline<'a> {
                     }
                     self.pos = at;
                 }
-                _ if language.verbatim().is_some_and(|(symbol, _)| symbol == c) => {
-                    let close = self.src[at + 1..self.limit].find(c as char);
-                    if let Some(length) = close.filter(|&length| length > 0) {
-                        self.literal(at, at + 1 + length);
-                        self.pos = at + 2 + length;
-                        continue;
-                    }
-                }
-                _ if language.delimiter(c).is_some() => {
-                    let opener = if self.is_closer() {
-                        (scope..self.open.len())
-                            .rev()
-                            .find(|&i| self.open[i].symbol == c && self.open[i].at + 1 < at)
-                    } else {
-                        None
-                    };
-                    if let Some(index) = opener {
-                        // Anything opened inside and still pending stays plain text.
-                        let Opener { event, at: opened, .. } = self.open[index];
-                        self.open.truncate(index);
-                        let (name, params) = language.delimiter(c).unwrap();
-                        let span = Span::new(opened, at + 1);
-                        self.out[event] = Event::start(name, params.to_vec(), span);
-                        self.out.push(Event::End);
-                        self.pos = at + 1;
-                        continue;
-                    }
-                    if self.is_opener() && self.depth + self.open.len() < MAX_NESTING {
-                        self.open.push(Opener {
-                            symbol: c,
-                            at,
-                            event: self.out.len(),
-                        });
-                        self.out.push(Event::Text(Cow::Borrowed(&self.src[at..at + 1])));
-                        self.pos = at + 1;
+                _ if language.is_special(c) => {
+                    if self.shorthand(scope) {
                         continue;
                     }
                 }
@@ -724,31 +824,5 @@ impl<'a> Inline<'a> {
             }
             self.pos += 1;
         }
-    }
-
-    /// `` `text` `` or `` `[processor] text` ``, given the offsets of the two backticks.
-    fn literal(&mut self, open: usize, close: usize) {
-        let src = self.src;
-        let Some((_, processor)) = self.language.verbatim() else {
-            return;
-        };
-        let span = Span::new(open, close + 1);
-        let content = &src[open + 1..close];
-        let named = content
-            .strip_prefix('[')
-            .and_then(|rest| rest.split_once("] "))
-            .filter(|(name, _)| is_ident(name));
-        match named {
-            Some((name, text)) => {
-                let name = Param::Symbol(Cow::Borrowed(name));
-                self.out.push(Event::start(processor, vec![name], span));
-                self.out.push(Event::Text(Cow::Borrowed(text)));
-            }
-            None => {
-                self.out.push(Event::start(processor, vec![], span));
-                self.out.push(Event::Text(Cow::Borrowed(content)));
-            }
-        }
-        self.out.push(Event::End);
     }
 }

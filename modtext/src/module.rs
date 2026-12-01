@@ -2,16 +2,23 @@
 //!
 //! A `Processor` value says everything there is to know about a processor: where it may appear,
 //! how its body is read, what parameters it takes, which shorthand stands for it, how its
-//! blocks are rewritten before anything else sees them, and how it is rendered.  A `Module` is a named group of processors, and a `Language` is the set of modules
-//! a document is written in.  The parser, the checker and the renderer all work from the
-//! `Language`, so they cannot disagree about a processor.
+//! blocks are rewritten before anything else sees them, and how it is rendered.  A `Module` is
+//! a named group of processors, and a `Language` is the set of modules a document is written
+//! in.  The parser, the checker and the renderer all work from the `Language`, so they cannot
+//! disagree about a processor.
+//!
+//! Shorthand is defined here too, not in the parser.  A processor describes each of its
+//! shorthands as a `Pattern`: the literal text, where the body goes and where parameters are
+//! written.  The parser reads whatever patterns the language holds, and the shorthand printer
+//! writes from the same ones.
 
 use crate::check::Checked;
 use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Tag};
 use crate::html::{Context, Handling};
-use crate::parser::Parser;
+use crate::parser::{is_ident, Parser};
 use crate::rewrite::Rewritten;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
@@ -95,26 +102,95 @@ impl Signature {
     }
 }
 
-/// A shorthand which stands for a block.  Symbols must be ASCII punctuation other than
-/// `\`, `%`, `{` and `}`.
+/// How a parameter written in a shorthand is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    /// Any text, as a string.
+    Str,
+    /// A name, as a symbol.  Text which is not a name does not match.
+    Symbol,
+    /// A symbol if the text is a name, and a string otherwise.
+    Name,
+    /// A whole number.
+    Int,
+}
+
+impl Capture {
+    /// The parameter some text stands for, if it can stand for one.
+    pub fn read<'a>(&self, text: Cow<'a, str>) -> Option<Param<'a>> {
+        match self {
+            Capture::Str => Some(Param::Str(text)),
+            Capture::Symbol => is_ident(&text).then_some(Param::Symbol(text)),
+            Capture::Name if is_ident(&text) => Some(Param::Symbol(text)),
+            Capture::Name => Some(Param::Str(text)),
+            Capture::Int => text.parse().ok().map(Param::Int),
+        }
+    }
+
+    /// The text which would be read as a parameter, if any would.
+    pub fn write(&self, param: &Param) -> Option<String> {
+        match (self, param) {
+            (Capture::Str, Param::Str(text)) => Some(text.to_string()),
+            (Capture::Symbol | Capture::Name, Param::Symbol(name)) if is_ident(name) => Some(name.to_string()),
+            (Capture::Name, Param::Str(text)) if !is_ident(text) => Some(text.to_string()),
+            (Capture::Int, Param::Int(number)) => Some(number.to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// One piece of a shorthand.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    /// Text which is written exactly.
+    Lit(&'static str),
+    /// Where the block's body is written.
+    Body,
+    /// Where a parameter is written, up to the literal which follows.
+    Param(Capture),
+    /// A parameter which is not written: every block written this way has it.
+    Given(Param<'static>),
+    /// One to `max` of a symbol, at the start of a line.  How many is a parameter.
+    Count { symbol: char, max: usize },
+}
+
+/// What a shorthand looks like: its parts in the order they are written, which is also the
+/// order its parameters are passed in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub parts: Vec<Part>,
+    /// Whether the shorthand only opens where a word could begin and only closes where one
+    /// could end, so that its symbols can be used freely elsewhere.
+    pub flanking: bool,
+}
+
+/// The parameters a shorthand passes, given the ones which were written.
+pub fn params_of<'a>(parts: &[Part], written: impl IntoIterator<Item = Param<'a>>) -> Vec<Param<'a>> {
+    let mut written = written.into_iter();
+    let mut params = Vec::new();
+    for part in parts {
+        match part {
+            Part::Given(param) => params.push(param.clone()),
+            Part::Param(_) | Part::Count { .. } => params.extend(written.next()),
+            Part::Lit(_) | Part::Body => {}
+        }
+    }
+    params
+}
+
+/// A shorthand which stands for a block.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sugar {
     /// The whole source is a block of this processor.  Exactly one processor must have this.
     Document,
     /// Text not otherwise claimed, up to a blank line.
     Paragraph,
-    /// `symbol text symbol` within text, passing these parameters.
-    Delimiter {
-        symbol: char,
-        params: Vec<Param<'static>>,
-    },
-    /// `symbol raw text symbol` within text.  A leading `[name] ` is passed as a parameter.
-    Verbatim { symbol: char },
-    /// A line beginning with one to `max` of `symbol` and a space.  The count is passed as a
-    /// parameter.
-    Prefix { symbol: char, max: usize },
-    /// A line beginning with `symbol`, the rest of which is the body.
-    Line { symbol: char },
+    /// A pattern within text.  It must begin with a literal.  If the processor's body is
+    /// markup, the body comes straight after that literal and is closed by the next one;
+    /// everything else in a pattern is read as it is written, without markup.
+    Text(Pattern),
+    /// A pattern which is a whole line.  A body, if there is one, is the rest of the line.
+    Line(Pattern),
     /// Lines between a line beginning with `fence` and a line consisting of it.  Anything after
     /// the opening fence is passed as a parameter.
     Fence { fence: &'static str },
@@ -123,11 +199,41 @@ pub enum Sugar {
     List { item: &'static str },
 }
 
+impl Sugar {
+    /// A pattern within text.
+    pub fn text(parts: impl Into<Vec<Part>>) -> Self {
+        Sugar::Text(Pattern {
+            parts: parts.into(),
+            flanking: false,
+        })
+    }
+
+    /// A pattern which is a whole line.
+    pub fn line(parts: impl Into<Vec<Part>>) -> Self {
+        Sugar::Line(Pattern {
+            parts: parts.into(),
+            flanking: false,
+        })
+    }
+
+    /// A symbol written either side of the body, which only counts where a word could begin
+    /// and end.  Every block written this way has the given parameters.
+    pub fn delimiter(symbol: &'static str, params: impl IntoIterator<Item = Param<'static>>) -> Self {
+        let mut parts = vec![Part::Lit(symbol)];
+        parts.extend(params.into_iter().map(Part::Given));
+        parts.extend([Part::Body, Part::Lit(symbol)]);
+        Sugar::Text(Pattern {
+            parts,
+            flanking: true,
+        })
+    }
+}
+
 pub type HtmlFn = Box<dyn Fn(&Tag, &Context) -> Result<Handling, String> + Send + Sync>;
 
 /// Turns the events of one whole block, from its `Start` to its `End`, into the events which
 /// replace it.
-pub type RewriteFn = Box<dyn for<'a> Fn(Vec<Event<'a>>) -> Vec<Event<'a>> + Send + Sync>;
+pub type RewriteFn = Box<dyn for<'a> Fn(Vec<Event<'a>>, &Language) -> Vec<Event<'a>> + Send + Sync>;
 
 /// Everything about one processor.
 pub struct Processor {
@@ -203,7 +309,7 @@ impl Processor {
     /// the `rewrite` module.
     pub fn rewrite<F>(mut self, rewrite: F) -> Self
     where
-        F: for<'a> Fn(Vec<Event<'a>>) -> Vec<Event<'a>> + Send + Sync + 'static,
+        F: for<'a> Fn(Vec<Event<'a>>, &Language) -> Vec<Event<'a>> + Send + Sync + 'static,
     {
         self.rewrite = Some(Box::new(rewrite));
         self
@@ -272,8 +378,8 @@ pub enum LanguageError {
     DuplicateProcessor(String),
     /// Two processors claim the same shorthand.
     SugarConflict(String),
-    /// A shorthand symbol which cannot be used.
-    InvalidSymbol(char),
+    /// A shorthand which cannot be read: the processor, and what is wrong with it.
+    BadShorthand(String, String),
     /// No processor, or more than one, has `Sugar::Document`.
     NoDocument,
 }
@@ -287,8 +393,8 @@ impl fmt::Display for LanguageError {
             LanguageError::SugarConflict(what) => {
                 write!(f, "more than one processor claims {what}")
             }
-            LanguageError::InvalidSymbol(symbol) => {
-                write!(f, "`{symbol}` cannot be used as a shorthand symbol")
+            LanguageError::BadShorthand(processor, why) => {
+                write!(f, "a shorthand for `{processor}` cannot be used: {why}")
             }
             LanguageError::NoDocument => {
                 f.write_str("exactly one processor must stand for the whole document")
@@ -299,21 +405,108 @@ impl fmt::Display for LanguageError {
 
 impl std::error::Error for LanguageError {}
 
-/// A delimiter's processor and the parameters it passes.
-type Delimiter = (String, Vec<Param<'static>>);
+/// A shorthand within text, as the parser and the printer use it.
+pub struct TextRule {
+    pub processor: String,
+    /// The literal it begins with.
+    pub open: &'static str,
+    /// The literal which ends its body, when its body is markup.
+    pub close: Option<&'static str>,
+    /// What follows `close`, or `open` when there is no `close`.  None of it is markup.
+    pub rest: Vec<Part>,
+    /// The whole pattern.
+    pub parts: Vec<Part>,
+    pub flanking: bool,
+}
 
-/// A set of modules, and the shorthand table they add up to.
+/// A shorthand which is a whole line.
+pub struct LineRule {
+    pub processor: String,
+    pub parts: Vec<Part>,
+    /// Whether the body is taken as it is written.
+    pub raw: bool,
+}
+
+/// A line read as a shorthand.
+pub struct LineMatch<'a> {
+    pub rule: &'a LineRule,
+    pub params: Vec<Param<'a>>,
+    /// The part of the line which is the body, if the shorthand has one.
+    pub body: Option<&'a str>,
+}
+
+/// The literal which ends whatever is being read at a part of a pattern.
+pub(crate) fn literal_after(parts: &[Part]) -> Option<&'static str> {
+    parts.iter().find_map(|part| match part {
+        Part::Lit(literal) => Some(*literal),
+        _ => None,
+    })
+}
+
+/// A set of modules, and the shorthand they add up to.
 pub struct Language {
     processors: HashMap<String, Processor>,
     document: String,
     paragraph: Option<String>,
-    delimiters: HashMap<u8, Delimiter>,
-    verbatim: Option<(u8, String)>,
-    prefix: Option<(u8, usize, String)>,
-    line: Option<(u8, String)>,
+    text_rules: Vec<TextRule>,
+    line_rules: Vec<LineRule>,
+    /// The text rules which open with a literal beginning with each byte, longest first.
+    openers: Vec<Vec<usize>>,
+    /// The literals which close a body, by the byte they begin with, longest first.
+    closers: Vec<Vec<&'static str>>,
     fence: Option<(&'static str, String)>,
     list: Option<(String, &'static str)>,
-    special: [bool; 256],
+}
+
+fn only<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), LanguageError> {
+    match slot.replace(value) {
+        Some(_) => Err(LanguageError::SugarConflict(what.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// Check a literal which begins or ends a shorthand within text.
+fn check_literal(literal: &str) -> Result<(), String> {
+    let first = literal.chars().next();
+    if !first.is_some_and(|c| c.is_ascii_punctuation() && !"\\%{}".contains(c)) {
+        return Err(format!("`{literal}` must begin with a symbol other than \\, %, {{ or }}"));
+    }
+    if literal.contains(['\\', '\n']) {
+        return Err(format!("`{literal}` may not hold a backslash or a line ending"));
+    }
+    Ok(())
+}
+
+/// Check the parts of a pattern which are read without markup: each parameter and body must be
+/// followed by a literal, which is how its end is found.
+fn check_rest(rest: &[Part], body_allowed: bool) -> Result<(), String> {
+    let mut bodies = 0;
+    for (index, part) in rest.iter().enumerate() {
+        match part {
+            Part::Lit(literal) if literal.is_empty() || literal.contains(['\\', '\n']) => {
+                return Err(format!("the literal `{literal}` cannot be used"));
+            }
+            Part::Count { .. } => return Err("a count may only be used in a line".to_string()),
+            Part::Body if !body_allowed => {
+                return Err("a body which is markup must come straight after the opening literal".to_string());
+            }
+            Part::Body | Part::Param(_) => {
+                bodies += usize::from(*part == Part::Body);
+                if literal_after(&rest[index + 1..]).is_none() {
+                    return Err("a parameter or body must be followed by a literal".to_string());
+                }
+                let next = rest[index + 1..].iter().find(|p| !matches!(p, Part::Given(_)));
+                if !matches!(next, Some(Part::Lit(_))) {
+                    return Err("a parameter or body must be followed by a literal".to_string());
+                }
+            }
+            Part::Lit(_) | Part::Given(_) => {}
+        }
+    }
+    if bodies > 1 {
+        return Err("there may be only one body".to_string());
+    }
+    Ok(())
 }
 
 impl Language {
@@ -322,38 +515,17 @@ impl Language {
             processors: HashMap::new(),
             document: String::new(),
             paragraph: None,
-            delimiters: HashMap::new(),
-            verbatim: None,
-            prefix: None,
-            line: None,
+            text_rules: Vec::new(),
+            line_rules: Vec::new(),
+            openers: vec![Vec::new(); 256],
+            closers: vec![Vec::new(); 256],
             fence: None,
             list: None,
-            special: [false; 256],
         };
-        for b in [b'\\', b'%', b'{', b'}'] {
-            language.special[b as usize] = true;
-        }
         let mut documents = 0;
-        let mut symbols: Vec<char> = Vec::new();
-        let mut claim = |symbol: char| {
-            if !symbol.is_ascii_punctuation() || "\\%{}".contains(symbol) {
-                return Err(LanguageError::InvalidSymbol(symbol));
-            }
-            if symbols.contains(&symbol) {
-                return Err(LanguageError::SugarConflict(format!("the symbol `{symbol}`")));
-            }
-            symbols.push(symbol);
-            Ok(symbol as u8)
-        };
-        fn only<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), LanguageError> {
-            match slot.replace(value) {
-                Some(_) => Err(LanguageError::SugarConflict(what.to_string())),
-                None => Ok(()),
-            }
-        }
-
         for processor in modules.into_iter().flat_map(|module| module.processors) {
             let name = processor.name.clone();
+            let bad = |why: String| LanguageError::BadShorthand(name.clone(), why);
             for sugar in &processor.sugar {
                 match sugar {
                     Sugar::Document => {
@@ -361,23 +533,26 @@ impl Language {
                         language.document = name.clone();
                     }
                     Sugar::Paragraph => only(&mut language.paragraph, name.clone(), "paragraphs")?,
-                    Sugar::Delimiter { symbol, params } => {
-                        let symbol = claim(*symbol)?;
-                        language.special[symbol as usize] = true;
-                        language.delimiters.insert(symbol, (name.clone(), params.clone()));
+                    Sugar::Text(pattern) => {
+                        let rule = text_rule(&processor, pattern).map_err(bad)?;
+                        let same = |other: &TextRule| {
+                            other.open == rule.open && other.close == rule.close && other.rest == rule.rest
+                        };
+                        if language.text_rules.iter().any(same) {
+                            let what = match rule.close {
+                                Some(close) => format!("the shorthand `{}`...`{close}`", rule.open),
+                                None => format!("the shorthand `{}`", rule.open),
+                            };
+                            return Err(LanguageError::SugarConflict(what));
+                        }
+                        language.text_rules.push(rule);
                     }
-                    Sugar::Verbatim { symbol } => {
-                        let symbol = claim(*symbol)?;
-                        language.special[symbol as usize] = true;
-                        only(&mut language.verbatim, (symbol, name.clone()), "verbatim text")?;
-                    }
-                    Sugar::Prefix { symbol, max } => {
-                        let entry = (claim(*symbol)?, *max, name.clone());
-                        only(&mut language.prefix, entry, "counted line prefixes")?;
-                    }
-                    Sugar::Line { symbol } => {
-                        let entry = (claim(*symbol)?, name.clone());
-                        only(&mut language.line, entry, "line prefixes")?;
+                    Sugar::Line(pattern) => {
+                        let rule = line_rule(&processor, pattern).map_err(bad)?;
+                        if language.line_rules.iter().any(|other| other.parts == rule.parts) {
+                            return Err(LanguageError::SugarConflict("a line shorthand".to_string()));
+                        }
+                        language.line_rules.push(rule);
                     }
                     Sugar::Fence { fence } => {
                         only(&mut language.fence, (*fence, name.clone()), "fenced lines")?;
@@ -393,6 +568,22 @@ impl Language {
         }
         if documents != 1 {
             return Err(LanguageError::NoDocument);
+        }
+        for (index, rule) in language.text_rules.iter().enumerate() {
+            language.openers[rule.open.as_bytes()[0] as usize].push(index);
+            if let Some(close) = rule.close {
+                let closers = &mut language.closers[close.as_bytes()[0] as usize];
+                if !closers.contains(&close) {
+                    closers.push(close);
+                }
+            }
+        }
+        let rules = &language.text_rules;
+        for openers in &mut language.openers {
+            openers.sort_by_key(|&index| std::cmp::Reverse(rules[index].open.len()));
+        }
+        for closers in &mut language.closers {
+            closers.sort_by_key(|close| std::cmp::Reverse(close.len()));
         }
         Ok(language)
     }
@@ -449,28 +640,35 @@ impl Language {
         self.paragraph.as_deref()
     }
 
-    pub fn delimiter(&self, symbol: u8) -> Option<(&str, &[Param<'static>])> {
-        let (name, params) = self.delimiters.get(&symbol)?;
-        Some((name, params))
+    /// Every shorthand within text.
+    pub fn text_rules(&self) -> &[TextRule] {
+        &self.text_rules
     }
 
-    /// The symbol which stands for a block of this processor with these parameters, if any.
-    pub fn delimiter_for(&self, name: &str, params: &[Param]) -> Option<char> {
-        let found = self.delimiters.iter().find(|(_, (n, p))| n == name && p.as_slice() == params);
-        found.map(|(symbol, _)| *symbol as char)
+    /// Every shorthand which is a whole line, in the order they are tried.
+    pub fn line_rules(&self) -> &[LineRule] {
+        &self.line_rules
     }
 
-    pub fn verbatim(&self) -> Option<(u8, &str)> {
-        self.verbatim.as_ref().map(|(symbol, name)| (*symbol, name.as_str()))
+    /// The shorthands within text which open with a literal beginning with this byte, the
+    /// longest literal first.
+    pub fn openers(&self, byte: u8) -> impl Iterator<Item = &TextRule> {
+        self.openers[byte as usize].iter().map(|&index| &self.text_rules[index])
     }
 
-    pub fn prefix(&self) -> Option<(u8, usize, &str)> {
-        let (symbol, max, name) = self.prefix.as_ref()?;
-        Some((*symbol, *max, name))
+    /// The literals beginning with this byte which close a body, longest first.
+    pub fn closers(&self, byte: u8) -> &[&'static str] {
+        &self.closers[byte as usize]
     }
 
-    pub fn line(&self) -> Option<(u8, &str)> {
-        self.line.as_ref().map(|(symbol, name)| (*symbol, name.as_str()))
+    /// The shorthand whose body is opened and closed by these literals.
+    pub fn wrapping(&self, open: &str, close: &str) -> Option<&TextRule> {
+        self.text_rules.iter().find(|rule| rule.open == open && rule.close == Some(close))
+    }
+
+    /// Read a line as a shorthand, if it is one.
+    pub fn match_line<'a>(&'a self, line: &'a str) -> Option<LineMatch<'a>> {
+        self.line_rules.iter().find_map(|rule| match_line(rule, line))
     }
 
     pub fn fence(&self) -> Option<(&'static str, &str)> {
@@ -484,6 +682,114 @@ impl Language {
 
     /// Whether a byte can mean something within text.
     pub fn is_special(&self, byte: u8) -> bool {
-        self.special[byte as usize]
+        matches!(byte, b'\\' | b'%' | b'{' | b'}')
+            || !self.openers[byte as usize].is_empty()
+            || !self.closers[byte as usize].is_empty()
     }
+}
+
+fn text_rule(processor: &Processor, pattern: &Pattern) -> Result<TextRule, String> {
+    if processor.body == Body::Blocks {
+        return Err("a processor which holds blocks cannot be written within text".to_string());
+    }
+    let parts = &pattern.parts;
+    let is_given = |part: &Part| matches!(part, Part::Given(_));
+    let first = parts.iter().position(|part| !is_given(part));
+    let Some((at, Part::Lit(open))) = first.map(|at| (at, &parts[at])) else {
+        return Err("it must begin with a literal".to_string());
+    };
+    check_literal(open)?;
+    let after = &parts[at + 1..];
+    let body_at = after.iter().position(|part| !is_given(part));
+    let markup_body = processor.body == Body::Markup
+        && matches!(body_at.map(|i| &after[i]), Some(Part::Body));
+    let (close, rest) = if markup_body {
+        let after_body = &after[body_at.unwrap() + 1..];
+        let close_at = after_body.iter().position(|part| !is_given(part));
+        let Some((at, Part::Lit(close))) = close_at.map(|at| (at, &after_body[at])) else {
+            return Err("a body must be followed by a literal which closes it".to_string());
+        };
+        check_literal(close)?;
+        (Some(*close), after_body[at + 1..].to_vec())
+    } else {
+        (None, after.to_vec())
+    };
+    check_rest(&rest, close.is_none() && processor.body == Body::Raw)?;
+    Ok(TextRule {
+        processor: processor.name.clone(),
+        open,
+        close,
+        rest,
+        parts: parts.clone(),
+        flanking: pattern.flanking,
+    })
+}
+
+fn line_rule(processor: &Processor, pattern: &Pattern) -> Result<LineRule, String> {
+    if processor.body == Body::Blocks {
+        return Err("a processor which holds blocks cannot be written as a line".to_string());
+    }
+    let parts = &pattern.parts;
+    let first = parts.iter().find(|part| !matches!(part, Part::Given(_)));
+    if !matches!(first, Some(Part::Lit(_) | Part::Count { .. })) {
+        return Err("a line must begin with a literal or a count".to_string());
+    }
+    for (index, part) in parts.iter().enumerate() {
+        let after = &parts[index + 1..];
+        let last = after.iter().all(|part| matches!(part, Part::Given(_)));
+        match part {
+            Part::Lit(literal) if literal.is_empty() || literal.contains('\n') => {
+                return Err(format!("the literal `{literal}` cannot be used"));
+            }
+            Part::Count { symbol, max } if !symbol.is_ascii_punctuation() || *max == 0 => {
+                return Err(format!("`{symbol}` cannot be counted"));
+            }
+            Part::Body if !last => return Err("a body must be the last thing in a line".to_string()),
+            Part::Param(_) if !last && !matches!(after.iter().find(|p| !matches!(p, Part::Given(_))), Some(Part::Lit(_))) => {
+                return Err("a parameter must be followed by a literal or end the line".to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(LineRule {
+        processor: processor.name.clone(),
+        parts: parts.clone(),
+        raw: processor.body == Body::Raw,
+    })
+}
+
+fn match_line<'a>(rule: &'a LineRule, line: &'a str) -> Option<LineMatch<'a>> {
+    let mut at = 0;
+    let mut written = Vec::new();
+    let mut body = None;
+    for (index, part) in rule.parts.iter().enumerate() {
+        let rest = &line[at..];
+        match part {
+            Part::Lit(literal) => at += rest.strip_prefix(literal).map(|_| literal.len())?,
+            Part::Count { symbol, max } => {
+                let count = rest.chars().take_while(|c| c == symbol).count();
+                if count == 0 || count > *max {
+                    return None;
+                }
+                written.push(Param::Int(count as i64));
+                at += count * symbol.len_utf8();
+            }
+            Part::Given(_) => {}
+            Part::Param(capture) => {
+                let end = literal_after(&rule.parts[index + 1..]).map_or(Some(rest.len()), |l| rest.find(l))?;
+                written.push(capture.read(Cow::Borrowed(&rest[..end]))?);
+                at += end;
+            }
+            Part::Body => {
+                // A space sets a body apart from what is before it, and is not part of it.
+                body = Some(if rule.raw { rest.strip_prefix(' ').unwrap_or(rest) } else { rest.trim() });
+                at = line.len();
+            }
+        }
+    }
+    (at == line.len()).then(|| LineMatch {
+        rule,
+        params: params_of(&rule.parts, written),
+        body,
+    })
 }

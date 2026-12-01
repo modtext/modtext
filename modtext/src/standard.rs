@@ -2,7 +2,7 @@
 
 use crate::event::{Event, Param, Tag};
 use crate::html::{escape, Context, Handling};
-use crate::module::{Body, Module, ParamKind, Processor, Sugar};
+use crate::module::{Body, Capture, Language, Module, ParamKind, Part, Processor, Sugar};
 use std::borrow::Cow;
 
 /// Every standard module.  Add your own to these to extend the language.
@@ -72,7 +72,7 @@ pub fn document() -> Module {
         .with(
             Processor::block("Heading")
                 .params([ParamKind::Int { min: 1, max: 6 }])
-                .sugar(Sugar::Prefix { symbol: '#', max: 6 })
+                .sugar(Sugar::line([Part::Count { symbol: '#', max: 6 }, Part::Lit(" "), Part::Body]))
                 .html(|tag, _| match tag.params.as_slice() {
                     [Param::Int(level)] => {
                         Ok(Handling::wrap(format!("<h{level}>"), format!("</h{level}>\n")))
@@ -124,7 +124,7 @@ pub fn document() -> Module {
         .with(
             Processor::block("Comment")
                 .body(Body::Raw)
-                .sugar(Sugar::Line { symbol: ';' })
+                .sugar(Sugar::line([Part::Lit(";"), Part::Body]))
                 .html(|_, _| Ok(Handling::Skip)),
         )
 }
@@ -132,17 +132,14 @@ pub fn document() -> Module {
 /// Bold, italic, underline and strikethrough.
 pub fn styles() -> Module {
     const KINDS: &[&str] = &["bold", "italic", "underline", "strikethrough"];
-    let delimiter = |symbol, kind: &'static str| Sugar::Delimiter {
-        symbol,
-        params: vec![Param::Symbol(Cow::Borrowed(kind))],
-    };
+    let delimiter = |symbol, kind: &'static str| Sugar::delimiter(symbol, [Param::Symbol(Cow::Borrowed(kind))]);
     Module::new("styles").with(
         Processor::inline("Style")
             .params([ParamKind::OneOf(KINDS)])
-            .sugar(delimiter('*', "bold"))
-            .sugar(delimiter('/', "italic"))
-            .sugar(delimiter('_', "underline"))
-            .sugar(delimiter('~', "strikethrough"))
+            .sugar(delimiter("*", "bold"))
+            .sugar(delimiter("/", "italic"))
+            .sugar(delimiter("_", "underline"))
+            .sugar(delimiter("~", "strikethrough"))
             .html(|tag, _| match tag.params.as_slice() {
                 [Param::Symbol(kind)] => Ok(match kind.as_ref() {
                     "bold" => Handling::wrap("<strong>", "</strong>"),
@@ -171,7 +168,14 @@ pub fn literals() -> Module {
             Processor::inline("Literal")
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
-                .sugar(Sugar::Verbatim { symbol: '`' })
+                .sugar(Sugar::text([Part::Lit("`"), Part::Body, Part::Lit("`")]))
+                .sugar(Sugar::text([
+                    Part::Lit("`["),
+                    Part::Param(Capture::Symbol),
+                    Part::Lit("] "),
+                    Part::Body,
+                    Part::Lit("`"),
+                ]))
                 .html(|tag, _| {
                     Ok(Handling::wrap(format!("<code{}>", processor_attr(tag)), "</code>"))
                 }),
@@ -199,7 +203,7 @@ pub const NUMBER_MARKER: &str = "#";
 /// The symbol generator for lists.  Every `#` marker is replaced by the item's position.  A
 /// list whose markers then count up one at a time is marked as ordered, and one whose markers
 /// are all the same symbol as unordered.  A list which already says what it is, is left alone.
-fn generate_markers<'a>(mut block: Vec<Event<'a>>) -> Vec<Event<'a>> {
+fn generate_markers<'a>(mut block: Vec<Event<'a>>, _: &Language) -> Vec<Event<'a>> {
     if !matches!(block.first(), Some(Event::Start(list)) if list.params.is_empty()) {
         return block;
     }
