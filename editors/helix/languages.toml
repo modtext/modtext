@@ -1,0 +1,24 @@
+# %Text (ModText) for Helix.  Add this to ~/.config/helix/languages.toml, then run
+#
+#     hx --grammar fetch && hx --grammar build
+#
+# and copy queries/modtext beside this file to ~/.config/helix/runtime/queries/modtext.
+
+[[language]]
+name = "modtext"
+scope = "source.modtext"
+injection-regex = "modtext|mt"
+file-types = ["mt"]
+comment-token = ";"
+indent = { tab-width = 3, unit = "   " }
+
+[language.auto-pairs]
+'{' = '}'
+'[' = ']'
+'"' = '"'
+'`' = '`'
+
+[[grammar]]
+name = "modtext"
+# Name a commit in place of the branch to stay on one version of the grammar.
+source = { git = "https://github.com/modtext/modtext", rev = "main", subpath = "editors/tree-sitter-modtext" }

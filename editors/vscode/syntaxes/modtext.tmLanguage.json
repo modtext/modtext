@@ -1,0 +1,498 @@
+{
+  "name": "%Text (ModText)",
+  "scopeName": "text.modtext",
+  "fileTypes": [
+    "mt"
+  ],
+  "patterns": [
+    {
+      "include": "#line"
+    },
+    {
+      "include": "#inline"
+    }
+  ],
+  "repository": {
+    "line": {
+      "patterns": [
+        {
+          "include": "#fence"
+        },
+        {
+          "include": "#heading"
+        },
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#list"
+        }
+      ]
+    },
+    "heading": {
+      "name": "markup.heading.modtext",
+      "begin": "^\\s*(#{1,6})(?=\\s)",
+      "end": "$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.heading.modtext"
+        }
+      },
+      "contentName": "entity.name.section.modtext",
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.semicolon.modtext",
+      "match": "^\\s*;.*$"
+    },
+    "list": {
+      "match": "^\\s*((?:\\d+|[A-Za-z]|(?:\\\\?[^\\p{L}\\p{N}\\s)\\\\]|\\\\\\\\){1,3})\\))(?=\\s|$)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.list.begin.modtext"
+        }
+      }
+    },
+    "fence": {
+      "name": "markup.fenced_code.block.modtext",
+      "begin": "^\\s*(`{3,})([^`]*)$",
+      "end": "^\\s*(\\1`*)\\s*$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.fenced.modtext"
+        },
+        "2": {
+          "name": "fenced_code.block.language.modtext"
+        }
+      },
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.fenced.modtext"
+        }
+      },
+      "contentName": "markup.raw.block.modtext"
+    },
+    "inline": {
+      "patterns": [
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "#literal"
+        },
+        {
+          "include": "#comment-block"
+        },
+        {
+          "include": "#raw-block"
+        },
+        {
+          "include": "#style-bold"
+        },
+        {
+          "include": "#style-italic"
+        },
+        {
+          "include": "#style-underline"
+        },
+        {
+          "include": "#style-strikethrough"
+        },
+        {
+          "include": "#block"
+        },
+        {
+          "include": "#bold"
+        },
+        {
+          "include": "#italic"
+        },
+        {
+          "include": "#underline"
+        },
+        {
+          "include": "#strikethrough"
+        }
+      ]
+    },
+    "escape": {
+      "name": "constant.character.escape.modtext",
+      "match": "\\\\."
+    },
+    "literal": {
+      "name": "markup.inline.raw.modtext",
+      "match": "(`)(\\[[A-Za-z][\\w-]*\\] )?[^`\\n]+(`)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.raw.modtext"
+        },
+        "2": {
+          "name": "entity.name.tag.modtext"
+        },
+        "3": {
+          "name": "punctuation.definition.raw.modtext"
+        }
+      }
+    },
+    "bold": {
+      "name": "markup.bold.modtext",
+      "begin": "(?<![\\p{L}\\p{N}]|\\\\)\\*(?=\\S)(?=.*?\\S\\*(?![\\p{L}\\p{N}]))",
+      "end": "(?<=\\S)(?<!\\\\)\\*(?![\\p{L}\\p{N}])|^(?=\\s*$)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.bold.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.bold.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "italic": {
+      "name": "markup.italic.modtext",
+      "begin": "(?<![\\p{L}\\p{N}]|\\\\)/(?=\\S)(?=.*?\\S/(?![\\p{L}\\p{N}]))",
+      "end": "(?<=\\S)(?<!\\\\)/(?![\\p{L}\\p{N}])|^(?=\\s*$)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.italic.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.italic.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "underline": {
+      "name": "markup.underline.modtext",
+      "begin": "(?<![\\p{L}\\p{N}]|\\\\)_(?=\\S)(?=.*?\\S_(?![\\p{L}\\p{N}]))",
+      "end": "(?<=\\S)(?<!\\\\)_(?![\\p{L}\\p{N}])|^(?=\\s*$)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.underline.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.underline.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "strikethrough": {
+      "name": "markup.strikethrough.modtext",
+      "begin": "(?<![\\p{L}\\p{N}]|\\\\)~(?=\\S)(?=.*?\\S~(?![\\p{L}\\p{N}]))",
+      "end": "(?<=\\S)(?<!\\\\)~(?![\\p{L}\\p{N}])|^(?=\\s*$)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.strikethrough.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.strikethrough.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "style-bold": {
+      "begin": "(%Style)(\\[)\\s*(bold)\\s*(\\])(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.modtext"
+        },
+        "2": {
+          "name": "punctuation.definition.parameters.begin.modtext"
+        },
+        "3": {
+          "name": "constant.other.symbol.modtext"
+        },
+        "4": {
+          "name": "punctuation.definition.parameters.end.modtext"
+        },
+        "5": {
+          "name": "punctuation.section.block.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.modtext"
+        }
+      },
+      "contentName": "markup.bold.modtext",
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "style-italic": {
+      "begin": "(%Style)(\\[)\\s*(italic)\\s*(\\])(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.modtext"
+        },
+        "2": {
+          "name": "punctuation.definition.parameters.begin.modtext"
+        },
+        "3": {
+          "name": "constant.other.symbol.modtext"
+        },
+        "4": {
+          "name": "punctuation.definition.parameters.end.modtext"
+        },
+        "5": {
+          "name": "punctuation.section.block.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.modtext"
+        }
+      },
+      "contentName": "markup.italic.modtext",
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "style-underline": {
+      "begin": "(%Style)(\\[)\\s*(underline)\\s*(\\])(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.modtext"
+        },
+        "2": {
+          "name": "punctuation.definition.parameters.begin.modtext"
+        },
+        "3": {
+          "name": "constant.other.symbol.modtext"
+        },
+        "4": {
+          "name": "punctuation.definition.parameters.end.modtext"
+        },
+        "5": {
+          "name": "punctuation.section.block.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.modtext"
+        }
+      },
+      "contentName": "markup.underline.modtext",
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "style-strikethrough": {
+      "begin": "(%Style)(\\[)\\s*(strikethrough)\\s*(\\])(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.modtext"
+        },
+        "2": {
+          "name": "punctuation.definition.parameters.begin.modtext"
+        },
+        "3": {
+          "name": "constant.other.symbol.modtext"
+        },
+        "4": {
+          "name": "punctuation.definition.parameters.end.modtext"
+        },
+        "5": {
+          "name": "punctuation.section.block.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.modtext"
+        }
+      },
+      "contentName": "markup.strikethrough.modtext",
+      "patterns": [
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "block": {
+      "name": "meta.block.modtext",
+      "begin": "(%[A-Za-z][\\w-]*)(?=[\\[{])",
+      "end": "(?<=\\})|(?<=\\])(?!\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#params"
+        },
+        {
+          "include": "#body"
+        }
+      ]
+    },
+    "params": {
+      "name": "meta.parameters.modtext",
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.end.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "name": "string.quoted.double.modtext",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        },
+        {
+          "name": "variable.parameter.modtext",
+          "match": "[A-Za-z][\\w-]*(?==)"
+        },
+        {
+          "name": "keyword.operator.assignment.modtext",
+          "match": "="
+        },
+        {
+          "name": "constant.numeric.modtext",
+          "match": "[-+]?\\b\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?\\b"
+        },
+        {
+          "name": "constant.other.symbol.modtext",
+          "match": "[A-Za-z][\\w-]*"
+        },
+        {
+          "name": "punctuation.separator.modtext",
+          "match": ","
+        }
+      ]
+    },
+    "body": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.block.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.modtext"
+        }
+      },
+      "patterns": [
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "comment-block": {
+      "name": "comment.block.modtext",
+      "begin": "(%Comment)(\\{)",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#raw-escape"
+        },
+        {
+          "include": "#raw-braces"
+        }
+      ]
+    },
+    "raw-block": {
+      "begin": "(%(?:Literal|LiteralBlock|escape|Html|HtmlBlock))(?:(\\[)([^\\]]*)(\\]))?(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.modtext"
+        },
+        "2": {
+          "name": "punctuation.definition.parameters.begin.modtext"
+        },
+        "3": {
+          "name": "constant.other.symbol.modtext"
+        },
+        "4": {
+          "name": "punctuation.definition.parameters.end.modtext"
+        },
+        "5": {
+          "name": "punctuation.section.block.begin.modtext"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.modtext"
+        }
+      },
+      "contentName": "markup.raw.modtext",
+      "patterns": [
+        {
+          "include": "#raw-escape"
+        },
+        {
+          "include": "#raw-braces"
+        }
+      ]
+    },
+    "raw-escape": {
+      "name": "constant.character.escape.modtext",
+      "match": "\\\\[{}\\\\]"
+    },
+    "raw-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#raw-escape"
+        },
+        {
+          "include": "#raw-braces"
+        }
+      ]
+    }
+  }
+}

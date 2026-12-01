@@ -1,0 +1,22 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "modtext",
+      "camelcase": "ModText",
+      "scope": "source.modtext",
+      "path": ".",
+      "file-types": ["mt"],
+      "highlights": "queries/highlights.scm",
+      "injections": "queries/injections.scm",
+      "injection-regex": "^(modtext|mt)$"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT OR Apache-2.0",
+    "description": "A tree-sitter grammar for %Text (ModText)",
+    "authors": [{ "name": "The ModText Authors" }],
+    "links": { "repository": "https://github.com/modtext/modtext" }
+  }
+}

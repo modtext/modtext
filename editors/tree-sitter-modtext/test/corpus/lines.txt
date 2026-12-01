@@ -1,0 +1,55 @@
+================================================================================
+Headings, comments and list markers begin lines
+================================================================================
+# A /heading/
+; a comment
+1) one
+   -) nested
+\*) starred
+#) numbered
+not # a heading, nor 2) a marker
+--------------------------------------------------------------------------------
+
+(document
+  (heading
+    (heading_marker)
+    (italic
+      (style_delimiter)
+      (style_delimiter)))
+  (comment)
+  (list_marker)
+  (list_marker)
+  (list_marker)
+  (list_marker))
+
+================================================================================
+A literal block closes on a fence at least as long as its own
+================================================================================
+````rust
+let x = *y*;
+```
+````
+after
+--------------------------------------------------------------------------------
+
+(document
+  (literal_block
+    (fence_open)
+    (info)
+    (code
+      (code_line)
+      (code_line))
+    (fence_close)))
+
+================================================================================
+A literal block which is never closed runs to the end
+================================================================================
+```
+never *closed*
+--------------------------------------------------------------------------------
+
+(document
+  (literal_block
+    (fence_open)
+    (code
+      (code_line))))

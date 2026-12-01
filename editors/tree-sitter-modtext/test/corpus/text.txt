@@ -1,0 +1,54 @@
+================================================================================
+Styles open and close where a word could begin and end
+================================================================================
+some *bold /both/ text* and snake_case and 2 * 3 and a/b
+--------------------------------------------------------------------------------
+
+(document
+  (bold
+    (style_delimiter)
+    (italic
+      (style_delimiter)
+      (style_delimiter))
+    (style_delimiter)))
+
+================================================================================
+A symbol with nothing to close it is text
+================================================================================
+an *unclosed opener and a_b _ ~
+--------------------------------------------------------------------------------
+
+(document)
+
+================================================================================
+Escapes and literals
+================================================================================
+\*not bold\* and `a *literal*` and `[sh] ls`
+--------------------------------------------------------------------------------
+
+(document
+  (escape)
+  (escape)
+  (literal
+    (literal_text))
+  (literal
+    (literal_name)
+    (literal_text)))
+
+================================================================================
+A style at the start of a line, and a style twice over
+================================================================================
+*bold* first
+**doubly** bold
+--------------------------------------------------------------------------------
+
+(document
+  (bold
+    (style_delimiter)
+    (style_delimiter))
+  (bold
+    (style_delimiter)
+    (bold
+      (style_delimiter)
+      (style_delimiter))
+    (style_delimiter)))

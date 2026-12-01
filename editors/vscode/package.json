@@ -1,0 +1,35 @@
+{
+  "name": "modtext",
+  "displayName": "%Text (ModText)",
+  "description": "Syntax highlighting for %Text (ModText) documents",
+  "version": "0.1.0",
+  "publisher": "modtext",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/modtext/modtext",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages"],
+  "keywords": ["modtext", "markup"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "modtext",
+        "aliases": ["%Text", "ModText", "modtext"],
+        "extensions": [".mt"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "modtext",
+        "scopeName": "text.modtext",
+        "path": "./syntaxes/modtext.tmLanguage.json"
+      }
+    ]
+  }
+}

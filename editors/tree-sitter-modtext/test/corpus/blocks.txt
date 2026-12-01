@@ -1,0 +1,56 @@
+================================================================================
+A block has a name, parameters and a body
+================================================================================
+%Link["/a", title="T", 3, kind]{a *link*} and 100% plain %Text here
+--------------------------------------------------------------------------------
+
+(document
+  (block
+    (processor)
+    (params
+      (string)
+      (named
+        (param_name)
+        (string))
+      (number)
+      (symbol))
+    (body
+      (bold
+        (style_delimiter)
+        (style_delimiter)))))
+
+================================================================================
+A block may hold lines
+================================================================================
+%Quote{
+# Inside
+-) item
+}
+--------------------------------------------------------------------------------
+
+(document
+  (block
+    (processor)
+    (body
+      (heading
+        (heading_marker))
+      (list_marker))))
+
+================================================================================
+Comments and text taken as written are not read as markup
+================================================================================
+%Comment{ hidden {nested} *x* } and %Html{<b>*raw*</b>} and %Literal[sh]{ls \} x}
+--------------------------------------------------------------------------------
+
+(document
+  (comment_block
+    (processor)
+    (raw_text))
+  (raw_block
+    (processor)
+    (raw_text))
+  (raw_block
+    (processor)
+    (params
+      (symbol))
+    (raw_text)))
