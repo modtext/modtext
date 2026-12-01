@@ -16,6 +16,7 @@ use crate::check::Checked;
 use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Tag};
 use crate::html::{Context, Handling};
+use crate::markdown::Role;
 use crate::parser::{is_ident, Parser};
 use crate::rewrite::Rewritten;
 use std::borrow::Cow;
@@ -245,6 +246,8 @@ pub struct Processor {
     sugar: Vec<Sugar>,
     rewrite: Option<RewriteFn>,
     html: Option<HtmlFn>,
+    /// What its blocks are to MarkDown, for blocks which begin with given parameters.
+    markdown: Vec<(Vec<Param<'static>>, Role)>,
     takes_literals: bool,
 }
 
@@ -259,6 +262,7 @@ impl Processor {
             sugar: Vec::new(),
             rewrite: None,
             html: None,
+            markdown: Vec::new(),
             takes_literals: false,
         }
     }
@@ -322,6 +326,21 @@ impl Processor {
         F: for<'a> Fn(Vec<Event<'a>>, &Language) -> Vec<Event<'a>> + Send + Sync + 'static,
     {
         self.rewrite = Some(Box::new(rewrite));
+        self
+    }
+
+    /// Say what this processor's blocks are to MarkDown, which is how they are written as
+    /// MarkDown and what MarkDown is read as.
+    pub fn markdown(self, role: Role) -> Self {
+        self.markdown_with([], role)
+    }
+
+    /// The same, for blocks whose parameters begin with these.  MarkDown read as this role is
+    /// given them.
+    pub fn markdown_with(mut self, params: impl IntoIterator<Item = Param<'static>>, role: Role) -> Self {
+        self.markdown.push((params.into_iter().collect(), role));
+        // The most particular first.
+        self.markdown.sort_by_key(|(params, _)| std::cmp::Reverse(params.len()));
         self
     }
 
@@ -470,6 +489,8 @@ pub struct Language {
     closers: Vec<Vec<&'static str>>,
     fence: Option<(&'static str, String)>,
     list: Option<(String, &'static str)>,
+    /// The first processor to say it is each thing to MarkDown.
+    markdown_roles: HashMap<Role, (String, Vec<Param<'static>>)>,
 }
 
 fn only<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), LanguageError> {
@@ -535,6 +556,7 @@ impl Language {
             closers: vec![Vec::new(); 256],
             fence: None,
             list: None,
+            markdown_roles: HashMap::new(),
         };
         let mut documents = 0;
         for processor in modules.into_iter().flat_map(|module| module.processors) {
@@ -575,6 +597,9 @@ impl Language {
                         only(&mut language.list, (name.clone(), *item), "lists")?;
                     }
                 }
+            }
+            for (params, role) in &processor.markdown {
+                language.markdown_roles.entry(*role).or_insert_with(|| (name.clone(), params.clone()));
             }
             if language.processors.insert(name.clone(), processor).is_some() {
                 return Err(LanguageError::DuplicateProcessor(name));
@@ -634,6 +659,18 @@ impl Language {
 
     pub fn get(&self, name: &str) -> Option<&Processor> {
         self.processors.get(name)
+    }
+
+    /// What a block is to MarkDown, if it is anything.
+    pub fn markdown_role(&self, tag: &Tag) -> Option<Role> {
+        let roles = &self.get(&tag.processor)?.markdown;
+        let found = roles.iter().find(|(params, _)| tag.params.starts_with(params));
+        found.map(|(_, role)| *role)
+    }
+
+    /// The processor which is something to MarkDown, and the parameters which make it so.
+    pub fn markdown_processor(&self, role: Role) -> Option<(&str, &[Param<'static>])> {
+        self.markdown_roles.get(&role).map(|(name, params)| (name.as_str(), params.as_slice()))
     }
 
     /// How a processor's body is read.  An unknown processor's body is read as markup.

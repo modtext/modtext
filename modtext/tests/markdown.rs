@@ -301,7 +301,7 @@ fn difference(ours: &[Said], theirs: &[Said]) -> Option<String> {
 }
 
 fn read<'a>(src: &'a str, diagnostics: &'a Diagnostics) -> impl Iterator<Item = Event<'a>> {
-    lang().process(markdown::Source::new(src), diagnostics)
+    lang().process(markdown::Source::new(src, lang()), diagnostics)
 }
 
 /// Run a check over every fixture, and fail with the files it failed for.
@@ -382,7 +382,7 @@ fn markdown_which_is_written_still_says_the_same_thing() {
     over_fixtures("written as MarkDown which reads back the same", |src| {
         let diagnostics = Diagnostics::new();
         let before = said(read(src, &diagnostics));
-        let (written, lost) = markdown::to_string(read(src, &diagnostics)).map_err(|e| e.to_string())?;
+        let (written, lost) = markdown::to_string(read(src, &diagnostics), lang()).map_err(|e| e.to_string())?;
         if !lost.is_empty() {
             return Err(format!("nothing MarkDown says should be beyond MarkDown: {lost:?}"));
         }
@@ -390,7 +390,7 @@ fn markdown_which_is_written_still_says_the_same_thing() {
             return Err(format!("writing changed what it says, {changed}"));
         }
         // Writing what was written changes nothing more.
-        let (again, _) = markdown::to_string(read(&written, &diagnostics)).map_err(|e| e.to_string())?;
+        let (again, _) = markdown::to_string(read(&written, &diagnostics), lang()).map_err(|e| e.to_string())?;
         if again != written {
             let line = again.lines().zip(written.lines()).position(|(a, b)| a != b).unwrap_or(0);
             return Err(format!("writing is not settled at line {}", line + 1));
@@ -426,19 +426,19 @@ fn how_much_markdown_comes_back_exactly() {
     let mut exact = 0;
     for (_, src) in &files {
         let diagnostics = Diagnostics::new();
-        let (written, _) = markdown::to_string(read(src, &diagnostics)).unwrap();
+        let (written, _) = markdown::to_string(read(src, &diagnostics), lang()).unwrap();
         exact += usize::from(written == *src);
     }
     println!("written back character for character: {exact} of {} files", files.len());
     // The plain fixture is written the way the writer writes.
     let plain = include_str!("markdown/plain.md");
     let diagnostics = Diagnostics::new();
-    assert_eq!(markdown::to_string(read(plain, &diagnostics)).unwrap().0, plain);
+    assert_eq!(markdown::to_string(read(plain, &diagnostics), lang()).unwrap().0, plain);
 }
 
 fn text_to_markdown(src: &str) -> String {
     let diagnostics = Diagnostics::new();
-    let (out, lost) = markdown::to_string(lang().parse(src, &diagnostics)).unwrap();
+    let (out, lost) = markdown::to_string(lang().parse(src, &diagnostics), lang()).unwrap();
     assert!(diagnostics.is_empty() && lost.is_empty(), "{:?} {lost:?}", diagnostics.take());
     out
 }
@@ -503,14 +503,41 @@ fn tables_tasks_footnotes_images_and_html_are_written_as_markdown() {
 }
 
 #[test]
-fn what_markdown_cannot_say_is_reported() {
-    let extras = Module::new("extras").with(Processor::inline("Sup"));
+fn a_module_says_what_its_processors_are_to_markdown() {
+    use modtext::markdown::Role;
+    let extras = Module::new("extras")
+        // Something MarkDown has no form for, with a way to write it all the same.
+        .with(Processor::inline("Sup").markdown(Role::Wrap("<sup>", "</sup>")))
+        // A second processor which is emphasis: written as emphasis, though MarkDown's own
+        // emphasis is still read as the first to have said so.
+        .with(Processor::inline("Stress").markdown(Role::Emphasis))
+        // And one which says nothing, whose contents alone can be written.
+        .with(Processor::inline("Mystery"));
     let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
     let diagnostics = Diagnostics::new();
-    let events = language.parse("x %Sup{2} and %escape{<i>raw</i>}", &diagnostics);
-    let (out, lost) = markdown::to_string(events).unwrap();
-    assert_eq!(out, "x 2 and <i>raw</i>\n");
-    assert_eq!(lost, ["Sup"]);
+    let events = language.parse("x %Sup{2}, %Stress{really}, %Mystery{what} and %escape{<i>raw</i>}", &diagnostics);
+    let (out, lost) = markdown::to_string(events, &language).unwrap();
+    assert_eq!(out, "x <sup>2</sup>, *really*, what and <i>raw</i>\n");
+    assert_eq!(lost, ["Mystery"]);
+
+    // A language in which other processors are what MarkDown is made of reads MarkDown as
+    // those processors.
+    let mine = Module::new("mine")
+        .with(Processor::block("Doc").body(modtext::module::Body::Blocks).sugar(modtext::module::Sugar::Document).markdown(Role::Document))
+        .with(Processor::block("Para").markdown(Role::Paragraph))
+        .with(Processor::inline("Loud").markdown(Role::Strong));
+    let language = Language::new([mine]).unwrap();
+    let read: Vec<String> = markdown::Source::new("some **text**\n", &language)
+        .filter_map(|event| match event {
+            Event::Start(tag) => Some(tag.processor.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read, ["Doc", "Para", "Loud"]);
+    // What it has no processor for is not dropped: the check pass says so.
+    let diagnostics = Diagnostics::new();
+    language.process(markdown::Source::new("# a heading\n", &language), &diagnostics).for_each(drop);
+    assert_eq!(diagnostics.take()[0].message, "`%MarkDownHeading` is not a known processor");
 }
 
 #[test]

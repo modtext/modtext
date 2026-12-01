@@ -100,7 +100,7 @@ fn run() -> Result<bool, String> {
         let text = std::str::from_utf8(&bytes).map_err(|_| format!("{input}: not valid UTF-8"))?;
         source = Some(text);
         match kind {
-            "md" => Box::new(language.process(markdown::Source::new(text), &diagnostics)),
+            "md" => Box::new(language.process(markdown::Source::new(text, language), &diagnostics)),
             _ => Box::new(language.parse(text, &diagnostics)),
         }
     };
@@ -128,7 +128,7 @@ fn run() -> Result<bool, String> {
             }
             "format" => format::write(&mut events, language, &mut out).map_err(|e| e.to_string()),
             "expand" => longform::write(&mut events, language, &mut out).map_err(|e| e.to_string()),
-            "markdown" => match markdown::write(&mut events, &mut out) {
+            "markdown" => match markdown::write(&mut events, language, &mut out) {
                 Ok(lost) => {
                     warnings = lost;
                     Ok(())

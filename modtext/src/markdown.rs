@@ -1,8 +1,9 @@
 //! MarkDown in and out.
 //!
 //! `Source` reads MarkDown (CommonMark with tables, footnotes, task lists and strikethrough) as
-//! a stream of events using the standard processors, and nothing else: no processor here knows
-//! that a document was ever MarkDown.  So MarkDown goes through the same passes and into the
+//! a stream of events, and nothing in what it reads records that it was MarkDown.  Which
+//! processors those events are of is not decided here: each processor says, where it is
+//! defined, what it is to MarkDown, and this module works from that.  So MarkDown goes through the same passes and into the
 //! same sinks as %Text does.  `write` is a sink which prints events as MarkDown.
 //!
 //! Reading keeps everything MarkDown says.  It does not keep how it was spelled where two
@@ -18,11 +19,65 @@
 
 use crate::event::{Balance, Event, Param, Span, StreamError, Tag};
 use crate::event::WriteError;
+use crate::module::{Language, Level};
 use pulldown_cmark as md;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
+
+/// What a processor's blocks can be to MarkDown.  A processor is given a role where it is
+/// defined, and reading and writing MarkDown go by roles alone.
+///
+/// A role comes with the parameters MarkDown needs of it, after any the role was given with:
+/// a heading's level; a list's `ordered` if it is numbered; an item's marker and then `done`
+/// or `todo` if it is a task; a row's `head`; a cell's `left`, `center` or `right`; a link's
+/// or image's address and then its title; a footnote's name; a block of code's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    Document,
+    Paragraph,
+    Heading,
+    Quote,
+    List,
+    Item,
+    Table,
+    Row,
+    Cell,
+    Footnote,
+    FootnoteRef,
+    Emphasis,
+    Strong,
+    Strikethrough,
+    Link,
+    /// Its body is its description.
+    Image,
+    /// Text which is not markup, within text.
+    Code,
+    /// The same, standing alone.
+    CodeBlock,
+    Html,
+    HtmlBlock,
+    Comment,
+    Break,
+    Rule,
+    /// Something MarkDown has no form of its own for, written with this before and after it.
+    Wrap(&'static str, &'static str),
+    /// Text written exactly as it is.
+    Verbatim,
+}
+
+impl Role {
+    /// Whether blocks of this role stand on their own lines.  A comment may do either.
+    fn stands_alone(self) -> bool {
+        use Role::*;
+        matches!(
+            self,
+            Document | Paragraph | Heading | Quote | List | Item | Table | Row | Cell | Footnote | CodeBlock
+                | HtmlBlock | Comment | Rule
+        )
+    }
+}
 
 fn options() -> md::Options {
     md::Options::ENABLE_STRIKETHROUGH
@@ -66,6 +121,7 @@ fn symbol<'a>(name: &'static str) -> Vec<Param<'a>> {
 /// Turns MarkDown into events, a top-level block at a time.
 struct Translator<'a> {
     src: &'a str,
+    language: &'a Language,
     events: Box<dyn Iterator<Item = (md::Event<'a>, Range<usize>)> + 'a>,
     /// The next number of each open list, for the ones which are numbered.
     lists: Vec<Option<u64>>,
@@ -75,9 +131,10 @@ struct Translator<'a> {
 }
 
 impl<'a> Translator<'a> {
-    fn new(src: &'a str) -> Self {
+    fn new(src: &'a str, language: &'a Language) -> Self {
         Translator {
             src,
+            language,
             events: Box::new(md::Parser::new_ext(src, options()).into_offset_iter()),
             lists: Vec::new(),
             tables: Vec::new(),
@@ -98,14 +155,28 @@ impl<'a> Translator<'a> {
         Some(std::mem::take(&mut self.out))
     }
 
-    fn start(&mut self, processor: &'static str, params: Vec<Param<'a>>, span: Span) -> i32 {
-        self.out.push(Event::start(processor, params, span));
+    /// The processor which has a role, and the parameters which give it that role followed by
+    /// those MarkDown supplies.  A role no processor has is read as a processor nothing knows,
+    /// which the check pass then reports.
+    fn tag(&self, role: Role, params: Vec<Param<'a>>, span: Span) -> Event<'a> {
+        match self.language.markdown_processor(role) {
+            Some((name, given)) => {
+                let mut all: Vec<Param<'a>> = given.to_vec();
+                all.extend(params);
+                Event::start(name, all, span)
+            }
+            None => Event::start(format!("MarkDown{role:?}"), params, span),
+        }
+    }
+
+    fn start(&mut self, role: Role, params: Vec<Param<'a>>, span: Span) -> i32 {
+        self.out.push(self.tag(role, params, span));
         1
     }
 
     /// A block with nothing in it but text.
-    fn leaf(&mut self, processor: &'static str, params: Vec<Param<'a>>, text: Cow<'a, str>, span: Span) -> i32 {
-        self.out.push(Event::start(processor, params, span));
+    fn leaf(&mut self, role: Role, params: Vec<Param<'a>>, text: Cow<'a, str>, span: Span) -> i32 {
+        self.out.push(self.tag(role, params, span));
         if !text.is_empty() {
             self.out.push(Event::Text(text));
         }
@@ -140,11 +211,11 @@ impl<'a> Translator<'a> {
     fn translate(&mut self, event: md::Event<'a>, span: Span) -> i32 {
         match event {
             md::Event::Start(tag) => match tag {
-                md::Tag::Paragraph => self.start("Paragraph", vec![], span),
+                md::Tag::Paragraph => self.start(Role::Paragraph, vec![], span),
                 md::Tag::Heading { level, .. } => {
-                    self.start("Heading", vec![Param::Int(level as i64)], span)
+                    self.start(Role::Heading, vec![Param::Int(level as i64)], span)
                 }
-                md::Tag::BlockQuote(_) => self.start("Quote", vec![], span),
+                md::Tag::BlockQuote(_) => self.start(Role::Quote, vec![], span),
                 md::Tag::CodeBlock(kind) => {
                     let info = match &kind {
                         md::CodeBlockKind::Fenced(info) => info.trim(),
@@ -156,19 +227,19 @@ impl<'a> Translator<'a> {
                         _ => vec![Param::Str(Cow::Owned(info.to_string()))],
                     };
                     let text = whole_lines(self.text_to_end());
-                    self.leaf("LiteralBlock", params, Cow::Owned(text), span)
+                    self.leaf(Role::CodeBlock, params, Cow::Owned(text), span)
                 }
                 md::Tag::HtmlBlock => {
                     let text = whole_lines(self.text_to_end());
                     match comment(&text) {
-                        Some(note) => self.leaf("Comment", vec![], Cow::Owned(note.to_string()), span),
-                        None => self.leaf("HtmlBlock", vec![], Cow::Owned(text), span),
+                        Some(note) => self.leaf(Role::Comment, vec![], Cow::Owned(note.to_string()), span),
+                        None => self.leaf(Role::HtmlBlock, vec![], Cow::Owned(text), span),
                     }
                 }
                 md::Tag::List(first) => {
                     self.lists.push(first);
                     let params = if first.is_some() { symbol("ordered") } else { vec![] };
-                    self.start("List", params, span)
+                    self.start(Role::List, params, span)
                 }
                 md::Tag::Item => {
                     let marker = match self.lists.last_mut() {
@@ -182,11 +253,11 @@ impl<'a> Translator<'a> {
                             _ => Cow::Borrowed("-"),
                         },
                     };
-                    self.start("Item", vec![Param::Str(marker)], span)
+                    self.start(Role::Item, vec![Param::Str(marker)], span)
                 }
-                md::Tag::Emphasis => self.start("Style", symbol("italic"), span),
-                md::Tag::Strong => self.start("Style", symbol("bold"), span),
-                md::Tag::Strikethrough => self.start("Style", symbol("strikethrough"), span),
+                md::Tag::Emphasis => self.start(Role::Emphasis, vec![], span),
+                md::Tag::Strong => self.start(Role::Strong, vec![], span),
+                md::Tag::Strikethrough => self.start(Role::Strikethrough, vec![], span),
                 md::Tag::Link { link_type, dest_url, title, .. } => {
                     // `<someone@example.com>` means a link which sends mail.
                     let address = match link_type {
@@ -197,25 +268,25 @@ impl<'a> Translator<'a> {
                     if !title.is_empty() {
                         params.push(Param::Str(cow(title)));
                     }
-                    self.start("Link", params, span)
+                    self.start(Role::Link, params, span)
                 }
                 md::Tag::Image { dest_url, title, .. } => {
                     let mut params = vec![Param::Str(cow(dest_url))];
                     if !title.is_empty() {
                         params.push(Param::Str(cow(title)));
                     }
-                    self.start("Image", params, span)
+                    self.start(Role::Image, params, span)
                 }
                 md::Tag::Table(alignments) => {
                     self.tables.push((alignments, 0));
-                    self.start("Table", vec![], span)
+                    self.start(Role::Table, vec![], span)
                 }
                 md::Tag::TableHead | md::Tag::TableRow => {
                     if let Some((_, column)) = self.tables.last_mut() {
                         *column = 0;
                     }
                     let head = matches!(tag, md::Tag::TableHead);
-                    self.start("Row", if head { symbol("head") } else { vec![] }, span)
+                    self.start(Role::Row, if head { symbol("head") } else { vec![] }, span)
                 }
                 md::Tag::TableCell => {
                     let mut alignment = md::Alignment::None;
@@ -229,14 +300,17 @@ impl<'a> Translator<'a> {
                         md::Alignment::Center => symbol("center"),
                         md::Alignment::Right => symbol("right"),
                     };
-                    self.start("Cell", params, span)
+                    self.start(Role::Cell, params, span)
                 }
                 md::Tag::FootnoteDefinition(name) => {
-                    self.start("Footnote", vec![Param::Str(cow(name))], span)
+                    self.start(Role::Footnote, vec![Param::Str(cow(name))], span)
                 }
                 // Extensions which are not switched on, so never seen.  Should that change,
                 // the check pass will say that this is not a known processor.
-                _ => self.start("Unsupported", vec![], span),
+                other => {
+                    self.out.push(Event::start(format!("MarkDown{other:?}"), vec![], span));
+                    1
+                }
             },
             md::Event::End(tag) => {
                 match tag {
@@ -251,23 +325,24 @@ impl<'a> Translator<'a> {
                 self.out.push(Event::Text(cow(text)));
                 0
             }
-            md::Event::Code(text) => self.leaf("Literal", vec![], cow(text), span),
+            md::Event::Code(text) => self.leaf(Role::Code, vec![], cow(text), span),
             md::Event::Html(text) | md::Event::InlineHtml(text) => match comment(&text) {
-                Some(note) => self.leaf("Comment", vec![], Cow::Owned(note.to_string()), span),
-                None => self.leaf("Html", vec![], cow(text), span),
+                Some(note) => self.leaf(Role::Comment, vec![], Cow::Owned(note.to_string()), span),
+                None => self.leaf(Role::Html, vec![], cow(text), span),
             },
             md::Event::SoftBreak => {
                 self.out.push(Event::Text(Cow::Borrowed("\n")));
                 0
             }
-            md::Event::HardBreak => self.leaf("Break", vec![], Cow::Borrowed(""), span),
-            md::Event::Rule => self.leaf("Rule", vec![], Cow::Borrowed(""), span),
+            md::Event::HardBreak => self.leaf(Role::Break, vec![], Cow::Borrowed(""), span),
+            md::Event::Rule => self.leaf(Role::Rule, vec![], Cow::Borrowed(""), span),
             md::Event::FootnoteReference(name) => {
-                self.leaf("FootnoteRef", vec![Param::Str(cow(name))], Cow::Borrowed(""), span)
+                self.leaf(Role::FootnoteRef, vec![Param::Str(cow(name))], Cow::Borrowed(""), span)
             }
             md::Event::TaskListMarker(done) => {
+                let language = self.language;
                 let item = self.out.iter_mut().rev().find_map(|event| match event {
-                    Event::Start(tag) if tag.processor == "Item" => Some(tag),
+                    Event::Start(tag) if language.markdown_role(tag) == Some(Role::Item) => Some(tag),
                     _ => None,
                 });
                 if let Some(item) = item.filter(|item| item.params.len() == 1) {
@@ -298,10 +373,12 @@ pub struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    pub fn new(src: &'a str) -> Self {
+    /// Read MarkDown as blocks of whichever processors of a language say they are what
+    /// MarkDown is made of.
+    pub fn new(src: &'a str, language: &'a Language) -> Self {
         Source {
             src,
-            blocks: Translator::new(src),
+            blocks: Translator::new(src, language),
             queue: VecDeque::new(),
             state: State::Start,
         }
@@ -319,7 +396,7 @@ impl<'a> Iterator for Source<'a> {
             match self.state {
                 State::Start => {
                     self.state = State::Body;
-                    return Some(Event::start("Document", vec![], Span::new(0, self.src.len())));
+                    return Some(self.blocks.tag(Role::Document, vec![], Span::new(0, self.src.len())));
                 }
                 State::Body => match self.blocks.next_block() {
                     Some(events) => self.queue = events.into(),
@@ -333,12 +410,6 @@ impl<'a> Iterator for Source<'a> {
         }
     }
 }
-
-/// The processors whose blocks stand on their own lines, and comments, which may do either.
-const BLOCKS: [&str; 14] = [
-    "Document", "Paragraph", "Heading", "Quote", "Footnote", "List", "Item", "Table", "Row", "Cell",
-    "Rule", "LiteralBlock", "HtmlBlock", "Comment",
-];
 
 struct PendingItem {
     first: bool,
@@ -381,11 +452,12 @@ enum Open {
     /// Something to write when it ends.
     Close(Cow<'static, str>),
     /// Raw text gathered until the block ends.
-    Raw { tag: Tag<'static>, text: String, inline: bool },
+    Raw { role: Role, info: String, text: String, inline: bool },
 }
 
 struct Writer<'w, W> {
     out: &'w mut W,
+    language: &'w Language,
     open: Vec<Open>,
     /// What every line begins with: quote markers and list indentation.
     prefix: String,
@@ -619,16 +691,22 @@ impl<W: io::Write> Writer<'_, W> {
     }
 
     fn start(&mut self, tag: Tag<'_>) -> io::Result<()> {
-        self.begin_item(tag.processor == "Paragraph")?;
+        let role = self.language.markdown_role(&tag);
+        self.begin_item(role == Some(Role::Paragraph))?;
         // An exclamation mark straight before a link would make it an image.
-        if tag.processor == "Link" && self.pending.ends_with('!') {
+        if role == Some(Role::Link) && self.pending.ends_with('!') {
             self.pending.pop();
             self.flush()?;
             self.raw("\\!")?;
         }
         self.flush()?;
         let ended_list = self.ended_list.take();
-        if !BLOCKS.contains(&tag.processor.as_ref()) {
+        // Something MarkDown has no form for is written as part of the text if it is within text.
+        let stands_alone = match role {
+            Some(role) => role.stands_alone(),
+            None => self.language.level(&tag.processor) == Level::Block,
+        };
+        if !stands_alone {
             self.in_text();
         }
         let first = match tag.params.first() {
@@ -643,14 +721,14 @@ impl<W: io::Write> Writer<'_, W> {
                 _ => None,
             })
             .collect();
-        let open = match tag.processor.as_ref() {
-            "Document" | "Table" => {
-                if tag.processor == "Table" {
+        let open = match role {
+            Some(Role::Document | Role::Table) => {
+                if role == Some(Role::Table) {
                     self.block()?;
                 }
                 Open::Group
             }
-            "Paragraph" => {
+            Some(Role::Paragraph) => {
                 let in_item = matches!(self.open.last(), Some(Open::Item { .. }));
                 if in_item {
                     if let Some(Open::List { loose, .. }) = self.open.iter_mut().rev().nth(1) {
@@ -660,7 +738,7 @@ impl<W: io::Write> Writer<'_, W> {
                 self.block()?;
                 Open::Plain
             }
-            "Heading" => {
+            Some(Role::Heading) => {
                 self.block()?;
                 let level = match tag.params.as_slice() {
                     [Param::Int(level @ 1..=6)] => *level as usize,
@@ -671,7 +749,7 @@ impl<W: io::Write> Writer<'_, W> {
                 self.headings += 1;
                 Open::Heading
             }
-            "Quote" => {
+            Some(Role::Quote) => {
                 self.block()?;
                 // Part way along a line, as straight after a list marker, the first line's
                 // mark has to be written here.
@@ -681,18 +759,18 @@ impl<W: io::Write> Writer<'_, W> {
                 self.prefix.push_str("> ");
                 Open::Prefixed(2)
             }
-            "Footnote" => {
+            Some(Role::Footnote) => {
                 self.block()?;
                 self.raw(&format!("[^{}]: ", strings.first().copied().unwrap_or("")))?;
                 self.prefix.push_str("    ");
                 self.fresh = true;
                 Open::Prefixed(4)
             }
-            "FootnoteRef" => {
+            Some(Role::FootnoteRef) => {
                 self.raw(&format!("[^{}]", strings.first().copied().unwrap_or("")))?;
                 Open::Plain
             }
-            "List" => {
+            Some(Role::List) => {
                 if matches!(self.open.last(), Some(Open::Item { .. })) {
                     self.block()?;
                 } else {
@@ -707,7 +785,7 @@ impl<W: io::Write> Writer<'_, W> {
                     lone: None,
                 }
             }
-            "Item" => {
+            Some(Role::Item) => {
                 let marker = strings.first().copied().unwrap_or("-");
                 let mut bullet = "- ".to_string();
                 let mut shown = None;
@@ -756,7 +834,7 @@ impl<W: io::Write> Writer<'_, W> {
                     width,
                 }
             }
-            "Row" => {
+            Some(Role::Row) => {
                 self.end_line()?;
                 self.raw("|")?;
                 Open::Row {
@@ -764,7 +842,7 @@ impl<W: io::Write> Writer<'_, W> {
                     alignments: Vec::new(),
                 }
             }
-            "Cell" => {
+            Some(Role::Cell) => {
                 if let Some(Open::Row { alignments, .. }) = self.open.last_mut() {
                     alignments.push(match first {
                         "left" => ":---",
@@ -778,50 +856,52 @@ impl<W: io::Write> Writer<'_, W> {
                 self.cells += 1;
                 Open::Cell
             }
-            "Style" => {
-                let (open, close) = match first {
-                    "bold" => ("**", "**"),
-                    "italic" => ("*", "*"),
-                    "strikethrough" => ("~~", "~~"),
-                    _ => ("<u>", "</u>"),
+            Some(role @ (Role::Emphasis | Role::Strong | Role::Strikethrough | Role::Wrap(..))) => {
+                let (open, close) = match role {
+                    Role::Strong => ("**", "**"),
+                    Role::Emphasis => ("*", "*"),
+                    Role::Strikethrough => ("~~", "~~"),
+                    Role::Wrap(open, close) => (open, close),
+                    _ => ("", ""),
                 };
                 self.raw(open)?;
                 Open::Close(Cow::Borrowed(close))
             }
-            "Link" => {
+            Some(Role::Link) => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("[")?;
                 Open::Close(Cow::Owned(format!("]({})", link_target(address, strings.get(1).copied()))))
             }
-            "Image" => {
+            Some(Role::Image) => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("![")?;
                 Open::Close(Cow::Owned(format!("]({})", link_target(address, strings.get(1).copied()))))
             }
-            "Break" => {
+            Some(Role::Break) => {
                 self.raw("\\\n")?;
                 Open::Plain
             }
-            "Rule" => {
+            Some(Role::Rule) => {
                 self.block()?;
                 self.raw("---")?;
                 Open::Line
             }
-            "Literal" | "LiteralBlock" | "Comment" | "escape" | "Html" | "HtmlBlock" => {
+            Some(role @ (Role::Code | Role::CodeBlock | Role::Comment | Role::Verbatim | Role::Html | Role::HtmlBlock)) => {
                 let inline = self.inline_parent();
+                let info = match tag.params.last() {
+                    Some(Param::Symbol(info) | Param::Str(info)) => info.to_string(),
+                    _ => String::new(),
+                };
                 Open::Raw {
-                    tag: Tag {
-                        processor: Cow::Owned(tag.processor.to_string()),
-                        params: tag.params.iter().map(owned).collect(),
-                        span: None,
-                    },
+                    role,
+                    info,
                     text: String::new(),
                     inline,
                 }
             }
-            other => {
-                if !self.lost.iter().any(|name| name == other) {
-                    self.lost.push(other.to_string());
+            None => {
+                if !self.lost.iter().any(|name| *name == tag.processor) {
+                    self.lost.push(tag.processor.to_string());
                 }
                 Open::Plain
             }
@@ -870,7 +950,7 @@ impl<W: io::Write> Writer<'_, W> {
                 self.raw(" |")
             }
             Some(Open::Close(close)) => self.raw(&close),
-            Some(Open::Raw { tag, text, inline }) => self.raw_block(&tag, &text, inline),
+            Some(Open::Raw { role, info, text, inline }) => self.raw_block(role, &info, &text, inline),
             Some(Open::List { mark, lone, .. }) => {
                 // A list is loose when something in it is set apart by a blank line.  One item
                 // holding one paragraph has nothing to set apart, so a definition which defines
@@ -889,7 +969,7 @@ impl<W: io::Write> Writer<'_, W> {
         }
     }
 
-    fn raw_block(&mut self, tag: &Tag, text: &str, inline: bool) -> io::Result<()> {
+    fn raw_block(&mut self, role: Role, info: &str, text: &str, inline: bool) -> io::Result<()> {
         let longest_run = |text: &str| {
             let mut longest = 0;
             let mut run = 0;
@@ -899,8 +979,8 @@ impl<W: io::Write> Writer<'_, W> {
             }
             longest
         };
-        match tag.processor.as_ref() {
-            "Literal" => {
+        match role {
+            Role::Code => {
                 let ticks = "`".repeat(longest_run(text) + 1);
                 // A space at each end is taken off when read, unless there is nothing but spaces.
                 let spaced = text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
@@ -908,13 +988,9 @@ impl<W: io::Write> Writer<'_, W> {
                 let pad = if pad { " " } else { "" };
                 self.raw(&format!("{ticks}{pad}{text}{pad}{ticks}"))
             }
-            "LiteralBlock" => {
+            Role::CodeBlock => {
                 self.block()?;
                 let fence = "`".repeat((longest_run(text) + 1).max(3));
-                let info = match tag.params.first() {
-                    Some(Param::Symbol(info) | Param::Str(info)) => info.as_ref(),
-                    _ => "",
-                };
                 self.raw(&format!("{fence}{info}\n"))?;
                 self.raw(text)?;
                 if !text.is_empty() && !text.ends_with('\n') {
@@ -923,7 +999,7 @@ impl<W: io::Write> Writer<'_, W> {
                 self.raw(&fence)?;
                 self.end_line()
             }
-            "Comment" => {
+            Role::Comment => {
                 if !inline {
                     self.block()?;
                 }
@@ -936,22 +1012,13 @@ impl<W: io::Write> Writer<'_, W> {
                     self.end_line()
                 }
             }
-            "HtmlBlock" => {
+            Role::HtmlBlock => {
                 self.block()?;
                 self.raw(text)?;
                 self.end_line()
             }
             _ => self.raw(text),
         }
-    }
-}
-
-fn owned(param: &Param) -> Param<'static> {
-    match param {
-        Param::Symbol(s) => Param::Symbol(Cow::Owned(s.to_string())),
-        Param::Str(s) => Param::Str(Cow::Owned(s.to_string())),
-        Param::Int(i) => Param::Int(*i),
-        Param::Float(f) => Param::Float(*f),
     }
 }
 
@@ -1008,11 +1075,13 @@ fn link_target(address: &str, title: Option<&str>) -> String {
 /// and whose contents alone were written.
 pub fn write<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
     out: &mut W,
 ) -> Result<Vec<String>, WriteError> {
     let mut balance = Balance::default();
     let mut writer = Writer {
         out,
+        language,
         open: Vec::new(),
         prefix: String::new(),
         line_start: true,
@@ -1044,9 +1113,10 @@ pub fn write<'a, W: io::Write>(
 
 pub fn to_string<'a>(
     events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
 ) -> Result<(String, Vec<String>), StreamError> {
     let mut out = Vec::new();
-    match write(events, &mut out) {
+    match write(events, language, &mut out) {
         Ok(lost) => Ok((String::from_utf8(out).expect("MarkDown is UTF-8"), lost)),
         Err(WriteError::Stream(e)) => Err(e),
         Err(WriteError::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),

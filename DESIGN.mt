@@ -43,8 +43,11 @@ like any other.  The shorthand printer is the parser run backwards from the same
 table: it uses shorthand for a block only where reading it back gives exactly
 that block.
 
-MarkDown is read into the same blocks as %Text, by processors which belong to
-%Text and know nothing of MarkDown.  So no sink needs to know where a document
+MarkDown is read into the same blocks as %Text.  Which processors those are is
+not written into the MarkDown reader or writer: a processor says, where it is
+defined, what it is to MarkDown (a paragraph, strong emphasis, a link), and
+reading and writing go by that alone.  A module's processors are written as
+MarkDown the same way the standard ones are.  So no sink needs to know where a document
 came from: HTML is made from a MarkDown file by the same renderer, from the same
 blocks, as from any other document.  The reading is held to another MarkDown
 reader's account of each file, and the HTML to what that reader's HTML shows.

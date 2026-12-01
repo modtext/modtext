@@ -2,6 +2,7 @@
 
 use crate::event::{Event, Param, Tag};
 use crate::html::{escape, Context, Handling};
+use crate::markdown::Role;
 use crate::module::{Body, Capture, Language, Level, Module, ParamKind, Part, Processor, Sugar};
 use std::borrow::Cow;
 
@@ -61,16 +62,19 @@ pub fn document() -> Module {
         .with(
             Processor::block("Document")
                 .body(Body::Blocks)
+                .markdown(Role::Document)
                 .sugar(Sugar::Document)
                 .html(wrap("", "")),
         )
         .with(
             Processor::block("Paragraph")
+                .markdown(Role::Paragraph)
                 .sugar(Sugar::Paragraph)
                 .html(wrap("<p>", "</p>\n")),
         )
         .with(
             Processor::block("Heading")
+                .markdown(Role::Heading)
                 .params([ParamKind::Int { min: 1, max: 6 }])
                 .sugar(Sugar::line([Part::Count { symbol: '#', max: 6 }, Part::Lit(" "), Part::Body]))
                 .html(|tag, _| match tag.params.as_slice() {
@@ -80,12 +84,17 @@ pub fn document() -> Module {
                     _ => mismatch(),
                 }),
         )
-        .with(Processor::block("Quote").html(wrap("<blockquote>", "</blockquote>\n")))
-        .with(Processor::block("Rule").html(wrap("<hr>\n", "")))
-        .with(Processor::inline("Break").html(wrap("<br>\n", "")))
+        .with(
+            Processor::block("Quote")
+                .markdown(Role::Quote)
+                .html(wrap("<blockquote>", "</blockquote>\n")),
+        )
+        .with(Processor::block("Rule").markdown(Role::Rule).html(wrap("<hr>\n", "")))
+        .with(Processor::inline("Break").markdown(Role::Break).html(wrap("<br>\n", "")))
         .with(
             // The body describes the image, for when it cannot be seen.
             Processor::inline("Image")
+                .markdown(Role::Image)
                 .params([ParamKind::Str])
                 .optional_params([ParamKind::Str])
                 .html(|tag, _| {
@@ -107,6 +116,7 @@ pub fn document() -> Module {
         )
         .with(
             Processor::inline("Link")
+                .markdown(Role::Link)
                 .params([ParamKind::Str])
                 .optional_params([ParamKind::Str])
                 .html(|tag, _| match tag.params.as_slice() {
@@ -123,6 +133,7 @@ pub fn document() -> Module {
         )
         .with(
             Processor::block("Comment")
+                .markdown(Role::Comment)
                 .body(Body::Raw)
                 .sugar(Sugar::line([Part::Lit(";"), Part::Body]))
                 .html(|_, _| Ok(Handling::Skip)),
@@ -136,6 +147,10 @@ pub fn styles() -> Module {
     Module::new("styles").with(
         Processor::inline("Style")
             .params([ParamKind::OneOf(KINDS)])
+            .markdown_with([Param::Symbol(Cow::Borrowed("bold"))], Role::Strong)
+            .markdown_with([Param::Symbol(Cow::Borrowed("italic"))], Role::Emphasis)
+            .markdown_with([Param::Symbol(Cow::Borrowed("strikethrough"))], Role::Strikethrough)
+            .markdown_with([Param::Symbol(Cow::Borrowed("underline"))], Role::Wrap("<u>", "</u>"))
             .sugar(delimiter("*", "bold"))
             .sugar(delimiter("/", "italic"))
             .sugar(delimiter("_", "underline"))
@@ -201,6 +216,7 @@ pub fn literals() -> Module {
     Module::new("literals")
         .with(
             Processor::inline("Literal")
+                .markdown(Role::Code)
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
                 .rewrite(hand_over)
@@ -218,6 +234,7 @@ pub fn literals() -> Module {
         )
         .with(
             Processor::block("LiteralBlock")
+                .markdown(Role::CodeBlock)
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
                 .rewrite(hand_over)
@@ -229,6 +246,7 @@ pub fn literals() -> Module {
         )
         .with(
             Processor::inline("escape")
+                .markdown(Role::Verbatim)
                 .body(Body::Raw)
                 .takes_literals()
                 .html(wrap("<span data-escaped>", "</span>")),
@@ -303,6 +321,7 @@ pub fn lists() -> Module {
     Module::new("lists")
         .with(
             Processor::block("List")
+                .markdown(Role::List)
                 .body(Body::Blocks)
                 .optional_params([ParamKind::OneOf(&["ordered", "unordered"])])
                 .sugar(Sugar::List { item: "Item" })
@@ -317,6 +336,7 @@ pub fn lists() -> Module {
         )
         .with(
             Processor::block("Item")
+                .markdown(Role::Item)
                 .params([ParamKind::Str])
                 .optional_params([ParamKind::OneOf(&["done", "todo"])])
                 .inside("List")
@@ -348,11 +368,13 @@ pub fn tables() -> Module {
     Module::new("tables")
         .with(
             Processor::block("Table")
+                .markdown(Role::Table)
                 .body(Body::Blocks)
                 .html(wrap("<table>\n", "</table>\n")),
         )
         .with(
             Processor::block("Row")
+                .markdown(Role::Row)
                 .body(Body::Blocks)
                 .optional_params([ParamKind::OneOf(&["head"])])
                 .inside("Table")
@@ -360,6 +382,7 @@ pub fn tables() -> Module {
         )
         .with(
             Processor::block("Cell")
+                .markdown(Role::Cell)
                 .optional_params([ParamKind::OneOf(&["left", "center", "right"])])
                 .inside("Row")
                 .html(|tag, context| {
@@ -385,6 +408,7 @@ pub fn footnotes() -> Module {
     Module::new("footnotes")
         .with(
             Processor::inline("FootnoteRef")
+                .markdown(Role::FootnoteRef)
                 .params([ParamKind::Str])
                 .html(|tag, _| {
                     let name = name(tag)?;
@@ -393,6 +417,7 @@ pub fn footnotes() -> Module {
         )
         .with(
             Processor::block("Footnote")
+                .markdown(Role::Footnote)
                 .body(Body::Blocks)
                 .params([ParamKind::Str])
                 .html(|tag, _| {
@@ -421,6 +446,11 @@ pub fn html() -> Module {
         }
     };
     Module::new("html")
-        .with(Processor::inline("Html").body(Body::Raw).html(raw("", "")))
-        .with(Processor::block("HtmlBlock").body(Body::Raw).html(raw("<pre>", "</pre>\n")))
+        .with(Processor::inline("Html").body(Body::Raw).markdown(Role::Html).html(raw("", "")))
+        .with(
+            Processor::block("HtmlBlock")
+                .body(Body::Raw)
+                .markdown(Role::HtmlBlock)
+                .html(raw("<pre>", "</pre>\n")),
+        )
 }
