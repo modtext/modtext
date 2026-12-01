@@ -32,18 +32,64 @@ syn cluster modtextInline contains=modtextEscape,modtextBold,modtextItalic,modte
 " A style symbol opens after the start of the text, whitespace or punctuation and before
 " something other than whitespace; it closes after something other than whitespace and before
 " the end of the text, whitespace or punctuation.  A style cannot outlast its paragraph.
-function! s:Style(group, symbol) abort
-  let l:open = '\%(^\|[^[:alnum:]\\]\)\@1<=' . a:symbol . '\S\@='
-  let l:close = '\%(\\\)\@1<!\S\@1<=' . a:symbol . '\%($\|[^[:alnum:]]\)\@='
-  execute 'syn region' a:group 'matchgroup=modtextStyleDelimiter'
-        \ 'start=+' . l:open . '+ end=+' . l:close . '+ end=+^\s*$+'
-        \ 'skip=+\\.+ keepend contains=@modtextInline'
+"
+" Vim draws text with the attributes of the innermost group alone, so italic within bold has
+" to be a group of its own which asks for both.  There is a group for every set of styles,
+" reached by each style which could have been the last to open: within modtextBold, a slash
+" opens modtextBoldItalicByItalic.
+let s:styles = [
+      \ ['Bold', '\*', 'bold'],
+      \ ['Italic', '/', 'italic'],
+      \ ['Underline', '_', 'underline'],
+      \ ['Strike', '\~', 'strikethrough'],
+      \ ]
+
+" The group for a set of styles, given as bits, which the style numbered `last` opened.
+function! s:Group(set, last) abort
+  let l:names = ''
+  let l:count = 0
+  for l:index in range(len(s:styles))
+    if and(a:set, float2nr(pow(2, l:index)))
+      let l:names .= s:styles[l:index][0]
+      let l:count += 1
+    endif
+  endfor
+  return 'modtext' . l:names . (l:count > 1 ? 'By' . s:styles[a:last][0] : '')
 endfunction
-call s:Style('modtextBold', '\*')
-call s:Style('modtextItalic', '/')
-call s:Style('modtextUnderline', '_')
-call s:Style('modtextStrike', '\~')
-delfunction s:Style
+
+for s:set in range(1, 15)
+  let s:attributes = []
+  for s:index in range(len(s:styles))
+    if and(s:set, float2nr(pow(2, s:index)))
+      call add(s:attributes, s:styles[s:index][2])
+    endif
+  endfor
+  for s:last in range(len(s:styles))
+    let s:bit = float2nr(pow(2, s:last))
+    if !and(s:set, s:bit)
+      continue
+    endif
+    " Within these styles, each style not among them opens the group which adds it.
+    let s:within = ['modtextEscape', 'modtextLiteral', '@modtextBlock']
+    for s:next in range(len(s:styles))
+      let s:other = float2nr(pow(2, s:next))
+      if !and(s:set, s:other)
+        call add(s:within, s:Group(or(s:set, s:other), s:next))
+      endif
+    endfor
+    let s:symbol = s:styles[s:last][1]
+    let s:group = s:Group(s:set, s:last)
+    execute 'syn region' s:group 'matchgroup=modtextStyleDelimiter'
+          \ 'start=+\%(^\|[^[:alnum:]\\]\)\@1<=' . s:symbol . '\S\@=+'
+          \ 'end=+\%(\\\)\@1<!\S\@1<=' . s:symbol . '\%($\|[^[:alnum:]]\)\@=+ end=+^\s*$+'
+          \ 'skip=+\\.+ keepend' (s:set == s:bit ? '' : 'contained')
+          \ 'contains=' . join(s:within, ',')
+    let s:shown = join(s:attributes, ',')
+    execute 'hi def' s:group 'term=' . s:shown 'cterm=' . s:shown 'gui=' . s:shown
+  endfor
+endfor
+delfunction s:Group
+unlet s:styles s:set s:attributes s:index s:last s:bit s:within s:next s:other s:symbol s:group s:shown
 
 " Text between a pair of backticks is literal.  It may begin by naming a processor.
 syn region modtextLiteral matchgroup=modtextLiteralDelimiter start=/`\%(``\)\@!/ end=/`/ end=/^\s*$/ keepend contains=modtextLiteralName,@NoSpell
@@ -123,10 +169,7 @@ endif
 
 hi def link modtextEscape            SpecialChar
 hi def link modtextStyleDelimiter    Delimiter
-hi def modtextBold      term=bold cterm=bold gui=bold
-hi def modtextItalic    term=italic cterm=italic gui=italic
-hi def modtextUnderline term=underline cterm=underline gui=underline
-hi def modtextStrike    term=strikethrough cterm=strikethrough gui=strikethrough
+" The styles, alone and together, are given their attributes where they are defined.
 
 hi def link modtextLiteral           String
 hi def link modtextLiteralBlock      String
