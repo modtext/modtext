@@ -1,6 +1,6 @@
 //! The standard modules: the markup language described in README.mt.
 
-use crate::event::{Param, Tag};
+use crate::event::{Event, Param, Tag};
 use crate::html::{escape, Context, Handling};
 use crate::module::{Body, Module, ParamKind, Processor, Sugar};
 use std::borrow::Cow;
@@ -129,25 +129,85 @@ pub fn literals() -> Module {
         )
 }
 
+/// The marker which asks for an item's number to be generated.
+pub const NUMBER_MARKER: &str = "#";
+
+/// The symbol generator for lists.  Every `#` marker is replaced by the item's position, and a
+/// list whose markers then count up one at a time is marked as ordered.  A list which already
+/// says what it is, is left alone.
+fn generate_markers<'a>(mut block: Vec<Event<'a>>) -> Vec<Event<'a>> {
+    if !matches!(block.first(), Some(Event::Start(list)) if list.params.is_empty()) {
+        return block;
+    }
+    let mut depth = 0usize;
+    let mut numbers = Vec::new();
+    let mut counting = true;
+    for event in &mut block {
+        match event {
+            Event::Start(item) => {
+                depth += 1;
+                if depth != 2 {
+                    continue;
+                }
+                let position = numbers.len() as i64 + 1;
+                if let [Param::Str(marker)] = item.params.as_mut_slice() {
+                    if marker == NUMBER_MARKER {
+                        *marker = Cow::Owned(position.to_string());
+                    }
+                    let number = marker.parse::<i64>().ok();
+                    counting &= number.is_some_and(|n| numbers.last().is_none_or(|l| n == l + 1));
+                    numbers.push(number.unwrap_or(0));
+                } else {
+                    counting = false;
+                }
+            }
+            Event::End => depth -= 1,
+            Event::Text(_) => {}
+        }
+    }
+    if counting && !numbers.is_empty() {
+        if let Some(Event::Start(list)) = block.first_mut() {
+            list.params.push(Param::Symbol(Cow::Borrowed("ordered")));
+        }
+    }
+    block
+}
+
 /// Lists, in their single representation: every item states its own marker.
 pub fn lists() -> Module {
+    fn ordered(tag: &Tag) -> bool {
+        matches!(tag.params.as_slice(), [Param::Symbol(kind)] if kind == "ordered")
+    }
     Module::new("lists")
         .with(
             Processor::block("List")
                 .body(Body::Blocks)
+                .optional_params([ParamKind::OneOf(&["ordered"])])
                 .sugar(Sugar::List { item: "Item" })
-                .html(wrap("<ul class=\"list\">\n", "</ul>\n")),
+                .rewrite(generate_markers)
+                .html(|tag, _| {
+                    Ok(if ordered(tag) {
+                        Handling::wrap("<ol>\n", "</ol>\n")
+                    } else {
+                        Handling::wrap("<ul class=\"list\">\n", "</ul>\n")
+                    })
+                }),
         )
         .with(
             Processor::block("Item")
                 .params([ParamKind::Str])
                 .inside("List")
-                .html(|tag, _| match tag.params.as_slice() {
-                    [Param::Str(marker)] => Ok(Handling::wrap(
-                        format!("<li><span class=\"marker\">{})</span> ", escape(marker)),
-                        "</li>\n",
-                    )),
-                    _ => mismatch(),
+                .html(|tag, context| {
+                    let [Param::Str(marker)] = tag.params.as_slice() else {
+                        return mismatch();
+                    };
+                    // An ordered list numbers its own items; otherwise the marker is shown.
+                    let number = marker.parse::<i64>().ok().filter(|_| context.parent.is_some_and(ordered));
+                    let open = match number {
+                        Some(number) => format!("<li value=\"{number}\">"),
+                        None => format!("<li><span class=\"marker\">{})</span> ", escape(marker)),
+                    };
+                    Ok(Handling::wrap(open, "</li>\n"))
                 }),
         )
 }

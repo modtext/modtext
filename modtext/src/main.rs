@@ -80,7 +80,7 @@ fn run() -> Result<bool, String> {
     }
     let events = |diagnostics| -> Box<dyn Iterator<Item = Event> + '_> {
         match (&doc, source) {
-            (Some(doc), _) => Box::new(language.check(doc.events(), diagnostics)),
+            (Some(doc), _) => Box::new(language.process(doc.events(), diagnostics)),
             (None, text) => Box::new(language.parse(text.unwrap_or(""), diagnostics)),
         }
     };

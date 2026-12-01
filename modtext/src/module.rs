@@ -1,8 +1,8 @@
 //! Modules: the one place a processor is defined.
 //!
 //! A `Processor` value says everything there is to know about a processor: where it may appear,
-//! how its body is read, what parameters it takes, which shorthand stands for it, and how it is
-//! rendered.  A `Module` is a named group of processors, and a `Language` is the set of modules
+//! how its body is read, what parameters it takes, which shorthand stands for it, how its
+//! blocks are rewritten before anything else sees them, and how it is rendered.  A `Module` is a named group of processors, and a `Language` is the set of modules
 //! a document is written in.  The parser, the checker and the renderer all work from the
 //! `Language`, so they cannot disagree about a processor.
 
@@ -11,6 +11,7 @@ use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Tag};
 use crate::html::{Context, Handling};
 use crate::parser::Parser;
+use crate::rewrite::Rewritten;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
@@ -137,6 +138,10 @@ pub enum Sugar {
 
 pub type HtmlFn = Box<dyn Fn(&Tag, &Context) -> Result<Handling, String> + Send + Sync>;
 
+/// Turns the events of one whole block, from its `Start` to its `End`, into the events which
+/// replace it.
+pub type RewriteFn = Box<dyn for<'a> Fn(Vec<Event<'a>>) -> Vec<Event<'a>> + Send + Sync>;
+
 /// Everything about one processor.
 pub struct Processor {
     name: String,
@@ -145,6 +150,7 @@ pub struct Processor {
     signature: Option<Signature>,
     parent: Option<String>,
     sugar: Vec<Sugar>,
+    rewrite: Option<RewriteFn>,
     html: Option<HtmlFn>,
 }
 
@@ -157,6 +163,7 @@ impl Processor {
             signature: Some(Signature::default()),
             parent: None,
             sugar: Vec::new(),
+            rewrite: None,
             html: None,
         }
     }
@@ -205,6 +212,16 @@ impl Processor {
         self
     }
 
+    /// Rewrite every block of this processor before it is checked, stored or rendered.  See
+    /// the `rewrite` module.
+    pub fn rewrite<F>(mut self, rewrite: F) -> Self
+    where
+        F: for<'a> Fn(Vec<Event<'a>>) -> Vec<Event<'a>> + Send + Sync + 'static,
+    {
+        self.rewrite = Some(Box::new(rewrite));
+        self
+    }
+
     pub fn html<F>(mut self, render: F) -> Self
     where
         F: Fn(&Tag, &Context) -> Result<Handling, String> + Send + Sync + 'static,
@@ -231,6 +248,10 @@ impl Processor {
 
     pub fn parent(&self) -> Option<&str> {
         self.parent.as_deref()
+    }
+
+    pub fn rewrite_fn(&self) -> Option<&RewriteFn> {
+        self.rewrite.as_ref()
     }
 
     pub fn html_fn(&self) -> Option<&HtmlFn> {
@@ -402,16 +423,21 @@ impl Language {
         &'a self,
         src: &'a str,
         diagnostics: &'a Diagnostics,
-    ) -> Checked<'a, Parser<'a>> {
-        self.check(Parser::new(src, self, diagnostics), diagnostics)
+    ) -> Checked<'a, Rewritten<'a, Parser<'a>>> {
+        self.process(Parser::new(src, self, diagnostics), diagnostics)
     }
 
-    /// Pass events through, reporting uses of processors which this language does not allow.
-    pub fn check<'a, I>(&'a self, events: I, diagnostics: &'a Diagnostics) -> Checked<'a, I>
+    /// Run events through this language's passes: its processors' rewrites, then a check which
+    /// reports uses of processors the language does not allow.
+    pub fn process<'a, I>(
+        &'a self,
+        events: I,
+        diagnostics: &'a Diagnostics,
+    ) -> Checked<'a, Rewritten<'a, I>>
     where
         I: Iterator<Item = Event<'a>>,
     {
-        Checked::new(events, self, diagnostics)
+        Checked::new(Rewritten::new(events, self), self, diagnostics)
     }
 
     pub fn get(&self, name: &str) -> Option<&Processor> {

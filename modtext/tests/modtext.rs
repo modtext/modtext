@@ -130,14 +130,69 @@ fn headings_comments_and_literals() {
 
 #[test]
 fn lists() {
+    // Markers which count up make an ordered list.
     assert_eq!(
         fragment("1) one\n2) two\nstill two\n"),
-        "<ul class=\"list\">\n<li><span class=\"marker\">1)</span> one</li>\n\
-         <li><span class=\"marker\">2)</span> two\nstill two</li>\n</ul>\n"
+        "<ol>\n<li value=\"1\">one</li>\n<li value=\"2\">two\nstill two</li>\n</ol>\n"
     );
-    assert!(fragment("\\*) bold\n\\_) underline").contains("<span class=\"marker\">*)</span> bold"));
+    assert_eq!(long("3) c\n4) d"), "%List[ordered]{\n    %Item[\"3\"]{c}\n    %Item[\"4\"]{d}\n}\n");
+    // Any other markers are shown as written.
+    assert_eq!(
+        fragment("\\*) bold\n\\_) underline"),
+        "<ul class=\"list\">\n<li><span class=\"marker\">*)</span> bold</li>\n\
+         <li><span class=\"marker\">_)</span> underline</li>\n</ul>\n"
+    );
+    assert!(fragment("1) a\n3) c").starts_with("<ul class=\"list\">"));
+    assert!(fragment("-) a\n-) b").contains("<span class=\"marker\">-)</span> a"));
     // A marker in the middle of a paragraph does not start a list.
     assert_eq!(fragment("there are\n2) things"), "<p>there are\n2) things</p>\n");
+}
+
+#[test]
+fn a_list_can_have_its_numbers_generated() {
+    let src = "#) first\n#) second, *still*\nsecond\n#) third";
+    assert_eq!(
+        long(src),
+        "%List[ordered]{\n    %Item[\"1\"]{first}\n    \
+         %Item[\"2\"]{second, %Style[bold]{still}\nsecond}\n    %Item[\"3\"]{third}\n}\n"
+    );
+    assert!(fragment(src).starts_with("<ol>\n<li value=\"1\">first</li>"));
+    // Generated and written numbers may be mixed, as long as they agree.
+    assert!(compile("1) a\n#) b") == compile("#) a\n2) b"));
+    assert!(fragment("#) a\n7) b").contains("<span class=\"marker\">1)</span> a"));
+    // The generated document is what is stored, and generating again changes nothing.
+    assert_round_trips(src);
+    // A list which says what it is, is believed.
+    assert_eq!(
+        long("%List[ordered]{%Item[\"#\"]{a}}"),
+        "%List[ordered]{\n    %Item[\"#\"]{a}\n}\n"
+    );
+}
+
+#[test]
+fn a_processor_can_rewrite_its_blocks_without_seeing_formatted_output() {
+    // Shouting changes the text and leaves the structure inside it alone.
+    fn shout<'a>(block: Vec<Event<'a>>) -> Vec<Event<'a>> {
+        let last = block.len() - 1;
+        let inside = block.into_iter().enumerate().filter(|(i, _)| *i != 0 && *i != last);
+        inside
+            .map(|(_, event)| match event {
+                Event::Text(text) => Event::Text(text.to_uppercase().into()),
+                other => other,
+            })
+            .collect()
+    }
+    let extras = Module::new("extras").with(Processor::inline("Shout").rewrite(shout));
+    let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
+    let diagnostics = Diagnostics::new();
+    let src = "say %Shout{hello *there*, %Shout{you}}\n\n1) %Shout{one}\n2) two";
+    let out = html::to_string(language.parse(src, &diagnostics), &language).unwrap();
+    assert_eq!(
+        out,
+        "<p>say HELLO <strong>THERE</strong>, YOU</p>\n\
+         <ol>\n<li value=\"1\">ONE</li>\n<li value=\"2\">two</li>\n</ol>\n"
+    );
+    assert!(diagnostics.is_empty());
 }
 
 #[test]
@@ -263,7 +318,7 @@ fn a_stored_document_is_checked_too() {
     let compiled = compile("%Nope{x}");
     let doc = Doc::from_bytes(&compiled).unwrap();
     let diagnostics = Diagnostics::new();
-    lang().check(doc.events(), &diagnostics).for_each(drop);
+    lang().process(doc.events(), &diagnostics).for_each(drop);
     assert_eq!(problems("", &diagnostics), ["`%Nope` is not a known processor"]);
     // Rendering what the language does not know is refused rather than guessed at.
     let err = html::to_string(doc.events(), lang()).unwrap_err();

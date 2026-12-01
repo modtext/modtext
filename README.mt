@@ -55,6 +55,11 @@ An item is a marker, a closing parenthesis and a space.  The marker is whatever
 you want the reader to see: the list of tenets at the top of this file uses
 numbers, and the list of styles uses the style symbols themselves.
 
+If you would rather not count, use an octothorpe as the marker and each item is
+given its number for you.  A list whose numbers count up one at a time, however
+they got there, is an ordered list; any other list shows its markers exactly as
+you wrote them.
+
 ## Blockquote
 
 There is no shorthand for a quotation yet.  Use the long form:
@@ -152,6 +157,10 @@ A list marker is a number, a single letter, or up to three symbols, followed by
 a closing parenthesis and then a space or the end of the line.  Symbols in a
 marker may be escaped.  An item runs until the next line beginning with a marker
 or the end of the list.  A list ends where a paragraph would.
+
+A marker which is a single octothorpe is replaced by the item's position in the
+list, counting from one.  A list whose markers are then whole numbers each one
+greater than the last is ordered.
 
 ## Text
 
