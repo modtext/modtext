@@ -3,3 +3,6 @@
 
 /target
 /generated/*
+
+# Python
+__pycache__/

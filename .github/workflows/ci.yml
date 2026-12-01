@@ -6,12 +6,13 @@ on:
   pull_request:
 
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-      - run: cargo test --workspace --locked
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+          components: clippy, rustfmt
+      # The same checks a release must pass.
+      - run: scripts/prepare-release.sh
+      - run: scripts/check-release.sh

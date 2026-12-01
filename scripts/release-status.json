@@ -1,0 +1,14 @@
+{
+  "verified_at_utc": "2026-12-01T21:08:47Z",
+  "source": "https://index.crates.io",
+  "packages": {
+    "modtext-schema": {
+      "version": "0.1.0",
+      "status": "unpublished"
+    },
+    "modtext": {
+      "version": "0.1.0",
+      "status": "unpublished"
+    }
+  }
+}

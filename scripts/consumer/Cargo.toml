@@ -1,0 +1,9 @@
+# A crate which uses modtext as a user of the published crates would.  The release gate copies
+# it out of the checkout and points it at the packaged archives; see scripts/check-consumer.sh.
+[package]
+name = "modtext-consumer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
