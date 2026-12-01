@@ -49,7 +49,10 @@ impl<'bldr> BuilderSketch<'bldr> {
     fn processor<'args: 'mut_bldr, 'mut_bldr>(
         &'mut_bldr mut self,
         name: &str,
-    ) -> flatbuffers::WIPOffset<Processor<'bldr>> where 'bldr : 'args {
+    ) -> flatbuffers::WIPOffset<Processor<'bldr>>
+    where
+        'bldr: 'args,
+    {
         let proc_name = string(name, &mut self.inner);
         Processor::create(
             &mut self.inner,
@@ -71,7 +74,10 @@ impl<'bldr> BuilderSketch<'bldr> {
         self.inner.create_vector(items)
     }
 
-    fn string<'args: 'mut_bldr, 'mut_bldr>(&'mut_bldr mut self, string: &str) -> flatbuffers::WIPOffset<&'mut_bldr str> {
+    fn string<'args: 'mut_bldr, 'mut_bldr>(
+        &'mut_bldr mut self,
+        string: &str,
+    ) -> flatbuffers::WIPOffset<&'mut_bldr str> {
         self.inner.create_string(string)
     }
 }

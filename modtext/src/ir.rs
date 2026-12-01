@@ -153,7 +153,9 @@ impl DocBuilder {
                     value_type: fb::FragmentType::Block,
                     value: Some(block.as_union_value()),
                 };
-                parent.body.push(fb::Fragment::create(&mut self.builder, &args));
+                parent
+                    .body
+                    .push(fb::Fragment::create(&mut self.builder, &args));
             }
             None => self.root = Some(block),
         }
@@ -181,7 +183,9 @@ impl DocBuilder {
             value_type: fb::FragmentType::DocumentSpan,
             value: Some(span.as_union_value()),
         };
-        frame.body.push(fb::Fragment::create(&mut self.builder, &args));
+        frame
+            .body
+            .push(fb::Fragment::create(&mut self.builder, &args));
         self.text.clear();
     }
 
@@ -202,7 +206,12 @@ impl DocBuilder {
             })
             .collect();
         let processors = Some(b.create_vector(&processors));
-        let symbols: Vec<_> = self.symbols.names.iter().map(|s| b.create_string(s)).collect();
+        let symbols: Vec<_> = self
+            .symbols
+            .names
+            .iter()
+            .map(|s| b.create_string(s))
+            .collect();
         let symbols = Some(b.create_vector(&symbols));
         let args = fb::DocumentArgs {
             processors,
@@ -250,11 +259,17 @@ pub enum ReadError {
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ReadError::NotADocument => f.write_str("not a stored document, or one from another version"),
+            ReadError::NotADocument => {
+                f.write_str("not a stored document, or one from another version")
+            }
             ReadError::Malformed(why) => write!(f, "not laid out as a stored document: {why}"),
             ReadError::NoRoot => f.write_str("the document has no root block"),
-            ReadError::UnknownProcessor(index) => write!(f, "processor {index} is not in the document's list"),
-            ReadError::UnknownSymbol(index) => write!(f, "symbol {index} is not in the document's list"),
+            ReadError::UnknownProcessor(index) => {
+                write!(f, "processor {index} is not in the document's list")
+            }
+            ReadError::UnknownSymbol(index) => {
+                write!(f, "symbol {index} is not in the document's list")
+            }
             ReadError::Empty => f.write_str("a parameter or part of a body holds nothing"),
         }
     }
@@ -395,7 +410,9 @@ impl<'a> Iterator for Events<'_, 'a> {
         if let Some(child) = fragment.value_as_block() {
             return Some(self.enter(child));
         }
-        let text = fragment.value_as_document_span().and_then(|span| span.value());
+        let text = fragment
+            .value_as_document_span()
+            .and_then(|span| span.value());
         Some(Event::Text(Cow::Borrowed(text.unwrap_or(""))))
     }
 }

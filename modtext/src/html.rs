@@ -11,7 +11,10 @@ use std::io;
 
 #[derive(Debug)]
 pub enum RenderError {
-    Processor { processor: String, message: String },
+    Processor {
+        processor: String,
+        message: String,
+    },
     /// The events were not one well-formed document.
     Stream(StreamError),
     Io(io::Error),
@@ -155,16 +158,25 @@ pub fn render_with<'a, W: io::Write>(
                     options,
                 };
                 match html(&tag, &context) {
-                    Ok(Handling::Wrap { open: opening, close }) => {
+                    Ok(Handling::Wrap {
+                        open: opening,
+                        close,
+                    }) => {
                         out.write_all(opening.as_bytes())?;
                         open.push((tag, close));
                     }
-                    Ok(Handling::TextOnly { open: opening, close }) => {
+                    Ok(Handling::TextOnly {
+                        open: opening,
+                        close,
+                    }) => {
                         out.write_all(opening.as_bytes())?;
                         open.push((tag, close));
                         text_only = Some(open.len());
                     }
-                    Ok(Handling::Raw { open: opening, close }) => {
+                    Ok(Handling::Raw {
+                        open: opening,
+                        close,
+                    }) => {
                         out.write_all(opening.as_bytes())?;
                         open.push((tag, close));
                         text_only = Some(open.len());

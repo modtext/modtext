@@ -6,6 +6,7 @@
 //! crate in the workspace's Cargo.toml.
 
 #[allow(warnings, clippy::all)]
+#[rustfmt::skip]
 mod generated;
 
 pub mod mod_text {

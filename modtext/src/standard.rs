@@ -10,7 +10,15 @@ use std::collections::HashMap;
 
 /// Every standard module.  Add your own to these to extend the language.
 pub fn modules() -> Vec<Module> {
-    vec![document(), styles(), literals(), lists(), tables(), footnotes(), html()]
+    vec![
+        document(),
+        styles(),
+        literals(),
+        lists(),
+        tables(),
+        footnotes(),
+        html(),
+    ]
 }
 
 fn wrap(
@@ -39,7 +47,12 @@ fn may_follow(address: &str, image: bool) -> bool {
             match scheme.as_str() {
                 "http" | "https" => true,
                 "mailto" => !image,
-                "data" => image && cleaned[end + 1..].to_ascii_lowercase().starts_with("image/"),
+                "data" => {
+                    image
+                        && cleaned[end + 1..]
+                            .to_ascii_lowercase()
+                            .starts_with("image/")
+                }
                 _ => false,
             }
         }
@@ -50,7 +63,10 @@ fn may_follow(address: &str, image: bool) -> bool {
 /// What is written in place of a link or image whose address may not be followed: its contents,
 /// with the address there to be read.
 fn unfollowed(address: &str) -> Handling {
-    Handling::wrap(format!("<span class=\"unfollowed\" title=\"{}\">", escape(address)), "</span>")
+    Handling::wrap(
+        format!("<span class=\"unfollowed\" title=\"{}\">", escape(address)),
+        "</span>",
+    )
 }
 
 fn mismatch<T>() -> Result<T, String> {
@@ -78,11 +94,19 @@ pub fn document() -> Module {
             Processor::block("Heading")
                 .markdown(Role::Heading)
                 .params([ParamKind::Int { min: 1, max: 6 }])
-                .sugar(Sugar::line([Part::Count { symbol: '#', max: 6 }, Part::Lit(" "), Part::Body]))
+                .sugar(Sugar::line([
+                    Part::Count {
+                        symbol: '#',
+                        max: 6,
+                    },
+                    Part::Lit(" "),
+                    Part::Body,
+                ]))
                 .html(|tag, _| match tag.params.as_slice() {
-                    [Param::Int(level)] => {
-                        Ok(Handling::wrap(format!("<h{level}>"), format!("</h{level}>\n")))
-                    }
+                    [Param::Int(level)] => Ok(Handling::wrap(
+                        format!("<h{level}>"),
+                        format!("</h{level}>\n"),
+                    )),
                     _ => mismatch(),
                 }),
         )
@@ -91,8 +115,16 @@ pub fn document() -> Module {
                 .markdown(Role::Quote)
                 .html(wrap("<blockquote>", "</blockquote>\n")),
         )
-        .with(Processor::block("Rule").markdown(Role::Rule).html(wrap("<hr>\n", "")))
-        .with(Processor::inline("Break").markdown(Role::Break).html(wrap("<br>\n", "")))
+        .with(
+            Processor::block("Rule")
+                .markdown(Role::Rule)
+                .html(wrap("<hr>\n", "")),
+        )
+        .with(
+            Processor::inline("Break")
+                .markdown(Role::Break)
+                .html(wrap("<br>\n", "")),
+        )
         .with(
             // The body describes the image, for when it cannot be seen.
             Processor::inline("Image")
@@ -102,8 +134,14 @@ pub fn document() -> Module {
                 .html(|tag, _| match tag.params.as_slice() {
                     [Param::Str(address)] if !may_follow(address, true) => Ok(unfollowed(address)),
                     [Param::Str(address)] => {
-                        let title = tag.named_str("title").map(|title| format!(" title=\"{}\"", escape(title)));
-                        let open = format!("<img src=\"{}\"{} alt=\"", escape(address), title.unwrap_or_default());
+                        let title = tag
+                            .named_str("title")
+                            .map(|title| format!(" title=\"{}\"", escape(title)));
+                        let open = format!(
+                            "<img src=\"{}\"{} alt=\"",
+                            escape(address),
+                            title.unwrap_or_default()
+                        );
                         Ok(Handling::TextOnly {
                             open: open.into(),
                             close: "\">".into(),
@@ -120,8 +158,11 @@ pub fn document() -> Module {
                 .html(|tag, _| match tag.params.as_slice() {
                     [Param::Str(url)] if !may_follow(url, false) => Ok(unfollowed(url)),
                     [Param::Str(url)] => {
-                        let title = tag.named_str("title").map(|title| format!(" title=\"{}\"", escape(title)));
-                        let open = format!("<a href=\"{}\"{}>", escape(url), title.unwrap_or_default());
+                        let title = tag
+                            .named_str("title")
+                            .map(|title| format!(" title=\"{}\"", escape(title)));
+                        let open =
+                            format!("<a href=\"{}\"{}>", escape(url), title.unwrap_or_default());
                         Ok(Handling::wrap(open, "</a>"))
                     }
                     _ => mismatch(),
@@ -139,14 +180,21 @@ pub fn document() -> Module {
 /// Bold, italic, underline and strikethrough.
 pub fn styles() -> Module {
     const KINDS: &[&str] = &["bold", "italic", "underline", "strikethrough"];
-    let delimiter = |symbol, kind: &'static str| Sugar::delimiter(symbol, [Param::Symbol(Cow::Borrowed(kind))]);
+    let delimiter =
+        |symbol, kind: &'static str| Sugar::delimiter(symbol, [Param::Symbol(Cow::Borrowed(kind))]);
     Module::new("styles").with(
         Processor::inline("Style")
             .params([ParamKind::OneOf(KINDS)])
             .markdown_with([Param::Symbol(Cow::Borrowed("bold"))], Role::Strong)
             .markdown_with([Param::Symbol(Cow::Borrowed("italic"))], Role::Emphasis)
-            .markdown_with([Param::Symbol(Cow::Borrowed("strikethrough"))], Role::Strikethrough)
-            .markdown_with([Param::Symbol(Cow::Borrowed("underline"))], Role::Wrap("<u>", "</u>"))
+            .markdown_with(
+                [Param::Symbol(Cow::Borrowed("strikethrough"))],
+                Role::Strikethrough,
+            )
+            .markdown_with(
+                [Param::Symbol(Cow::Borrowed("underline"))],
+                Role::Wrap("<u>", "</u>"),
+            )
             .sugar(delimiter("*", "bold"))
             .sugar(delimiter("/", "italic"))
             .sugar(delimiter("_", "underline"))
@@ -174,7 +222,10 @@ fn hand_over<'a>(mut block: Vec<Event<'a>>, language: &Language) -> Vec<Event<'a
     let [Param::Symbol(name)] = literal.params.as_slice() else {
         return block;
     };
-    let Some(target) = language.get(name).filter(|processor| processor.is_given_literals()) else {
+    let Some(target) = language
+        .get(name)
+        .filter(|processor| processor.is_given_literals())
+    else {
         return block;
     };
     let span = literal.span;
@@ -186,7 +237,10 @@ fn hand_over<'a>(mut block: Vec<Event<'a>>, language: &Language) -> Vec<Event<'a
         span,
     });
     // A block of text standing on its own is a paragraph.
-    if let Some(paragraph) = language.paragraph().filter(|_| stands_alone && target.level() == Level::Inline) {
+    if let Some(paragraph) = language
+        .paragraph()
+        .filter(|_| stands_alone && target.level() == Level::Inline)
+    {
         block.insert(
             0,
             Event::Start(Tag {
@@ -227,7 +281,10 @@ pub fn literals() -> Module {
                     Part::Lit("`"),
                 ]))
                 .html(|tag, _| {
-                    Ok(Handling::wrap(format!("<code{}>", processor_attr(tag)), "</code>"))
+                    Ok(Handling::wrap(
+                        format!("<code{}>", processor_attr(tag)),
+                        "</code>",
+                    ))
                 }),
         )
         .with(
@@ -236,7 +293,10 @@ pub fn literals() -> Module {
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
                 .rewrite(hand_over)
-                .sugar(Sugar::Fence { symbol: '`', min: 3 })
+                .sugar(Sugar::Fence {
+                    symbol: '`',
+                    min: 3,
+                })
                 .html(|tag, _| {
                     let open = format!("<pre><code{}>", processor_attr(tag));
                     Ok(Handling::wrap(open, "</code></pre>\n"))
@@ -294,7 +354,8 @@ fn generate_markers<'a>(mut block: Vec<Event<'a>>, _: &Language) -> Vec<Event<'a
             Event::Text(_) => {}
         }
     }
-    let symbols = |marker: &String| !marker.is_empty() && marker.chars().all(|c| !c.is_alphanumeric());
+    let symbols =
+        |marker: &String| !marker.is_empty() && marker.chars().all(|c| !c.is_alphanumeric());
     let kind = if counting && !numbers.is_empty() {
         Some("ordered")
     } else if bullet.flatten().as_ref().is_some_and(symbols) {
@@ -390,7 +451,10 @@ pub fn tables() -> Module {
                         [Param::Symbol(align)] => format!(" style=\"text-align: {align}\""),
                         _ => String::new(),
                     };
-                    Ok(Handling::wrap(format!("<{name}{align}>"), format!("</{name}>")))
+                    Ok(Handling::wrap(
+                        format!("<{name}{align}>"),
+                        format!("</{name}>"),
+                    ))
                 }),
         )
 }
@@ -415,7 +479,8 @@ impl Pass for NumberFootnotes {
                         }
                         _ => {
                             let number = *self.numbers.entry(name.to_string()).or_insert(next);
-                            tag.named.push((Cow::Borrowed("number"), Param::Int(number)));
+                            tag.named
+                                .push((Cow::Borrowed("number"), Param::Int(number)));
                         }
                     }
                 }
@@ -434,12 +499,17 @@ pub fn footnotes() -> Module {
     // The name, for the address; and what is shown, which is the number when there is one.
     fn parts(tag: &Tag) -> Result<(String, String), String> {
         match (tag.params.as_slice(), tag.named("number")) {
-            ([Param::Str(name)], Some(Param::Int(number))) => Ok((escape(name).into_owned(), number.to_string())),
+            ([Param::Str(name)], Some(Param::Int(number))) => {
+                Ok((escape(name).into_owned(), number.to_string()))
+            }
             ([Param::Str(name)], _) => Ok((escape(name).into_owned(), escape(name).into_owned())),
             _ => mismatch(),
         }
     }
-    let number = ParamKind::Int { min: 1, max: i64::MAX };
+    let number = ParamKind::Int {
+        min: 1,
+        max: i64::MAX,
+    };
     Module::new("footnotes")
         .with(
             Processor::inline(FOOTNOTE_REF)
@@ -448,7 +518,10 @@ pub fn footnotes() -> Module {
                 .named_param("number", number.clone())
                 .html(|tag, _| {
                     let (name, shown) = parts(tag)?;
-                    Ok(Handling::wrap(format!("<sup><a href=\"#fn-{name}\">{shown}</a></sup>"), ""))
+                    Ok(Handling::wrap(
+                        format!("<sup><a href=\"#fn-{name}\">{shown}</a></sup>"),
+                        "",
+                    ))
                 }),
         )
         .with(
@@ -459,7 +532,8 @@ pub fn footnotes() -> Module {
                 .named_param("number", number)
                 .html(|tag, _| {
                     let (name, shown) = parts(tag)?;
-                    let open = format!("<aside class=\"footnote\" id=\"fn-{name}\"><sup>{shown}</sup>\n");
+                    let open =
+                        format!("<aside class=\"footnote\" id=\"fn-{name}\"><sup>{shown}</sup>\n");
                     Ok(Handling::wrap(open, "</aside>\n"))
                 }),
         )
@@ -484,7 +558,12 @@ pub fn html() -> Module {
         }
     };
     Module::new("html")
-        .with(Processor::inline("Html").body(Body::Raw).markdown(Role::Html).html(raw("", "")))
+        .with(
+            Processor::inline("Html")
+                .body(Body::Raw)
+                .markdown(Role::Html)
+                .html(raw("", "")),
+        )
         .with(
             Processor::block("HtmlBlock")
                 .body(Body::Raw)

@@ -4,7 +4,9 @@
 //! It runs over the files in `tests/markdown`.  Set `MODTEXT_MARKDOWN_CORPUS` to a directory to
 //! run it over every `.md` file beneath that as well, and pass `--nocapture` to see the counts.
 
-use modtext::{format, html, ir, markdown, standard, Diagnostics, Event, Language, Module, Param, Processor};
+use modtext::{
+    format, html, ir, markdown, standard, Diagnostics, Event, Language, Module, Param, Processor,
+};
 use pulldown_cmark as md;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +29,10 @@ fn fixtures() -> Vec<(PathBuf, String)> {
         }
     }
     let mut paths = Vec::new();
-    gather(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/markdown"), &mut paths);
+    gather(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/markdown"),
+        &mut paths,
+    );
     assert!(!paths.is_empty(), "the fixtures are missing");
     if let Ok(corpus) = std::env::var("MODTEXT_MARKDOWN_CORPUS") {
         gather(Path::new(&corpus), &mut paths);
@@ -104,7 +109,12 @@ fn reference(src: &str) -> Vec<Said> {
                     }
                     md::Tag::List(first) => {
                         lists.push(first);
-                        if first.is_some() { "list ordered" } else { "list unordered" }.to_string()
+                        if first.is_some() {
+                            "list ordered"
+                        } else {
+                            "list unordered"
+                        }
+                        .to_string()
                     }
                     md::Tag::Item => match lists.last_mut() {
                         Some(Some(number)) => {
@@ -116,11 +126,20 @@ fn reference(src: &str) -> Vec<Said> {
                     md::Tag::Emphasis => "italic".to_string(),
                     md::Tag::Strong => "bold".to_string(),
                     md::Tag::Strikethrough => "strikethrough".to_string(),
-                    md::Tag::Link { link_type, dest_url, title, .. } => match link_type {
-                        md::LinkType::Email => format!("link {:?} {:?}", format!("mailto:{dest_url}"), &*title),
+                    md::Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        ..
+                    } => match link_type {
+                        md::LinkType::Email => {
+                            format!("link {:?} {:?}", format!("mailto:{dest_url}"), &*title)
+                        }
                         _ => format!("link {:?} {:?}", &*dest_url, &*title),
                     },
-                    md::Tag::Image { dest_url, title, .. } => format!("image {:?} {:?}", &*dest_url, &*title),
+                    md::Tag::Image {
+                        dest_url, title, ..
+                    } => format!("image {:?} {:?}", &*dest_url, &*title),
                     md::Tag::Table(alignments) => {
                         tables.push((alignments, 0));
                         "table".to_string()
@@ -129,12 +148,20 @@ fn reference(src: &str) -> Vec<Said> {
                         if let Some((_, column)) = tables.last_mut() {
                             *column = 0;
                         }
-                        if matches!(tag, md::Tag::TableHead) { "row head" } else { "row" }.to_string()
+                        if matches!(tag, md::Tag::TableHead) {
+                            "row head"
+                        } else {
+                            "row"
+                        }
+                        .to_string()
                     }
                     md::Tag::TableCell => {
                         let mut alignment = md::Alignment::None;
                         if let Some((alignments, column)) = tables.last_mut() {
-                            alignment = alignments.get(*column).copied().unwrap_or(md::Alignment::None);
+                            alignment = alignments
+                                .get(*column)
+                                .copied()
+                                .unwrap_or(md::Alignment::None);
                             *column += 1;
                         }
                         format!("cell {}", format!("{alignment:?}").to_lowercase())
@@ -183,9 +210,13 @@ fn reference(src: &str) -> Vec<Said> {
             md::Event::SoftBreak => say_text(&mut out, "\n"),
             md::Event::HardBreak => out.push(Said::Leaf("break".to_string())),
             md::Event::Rule => out.push(Said::Leaf("rule".to_string())),
-            md::Event::FootnoteReference(name) => out.push(Said::Leaf(format!("footnoteref {:?}", &*name))),
+            md::Event::FootnoteReference(name) => {
+                out.push(Said::Leaf(format!("footnoteref {:?}", &*name)))
+            }
             md::Event::TaskListMarker(done) => {
-                let item = out.iter().rposition(|said| matches!(said, Said::Open(open) if open.starts_with("item")));
+                let item = out
+                    .iter()
+                    .rposition(|said| matches!(said, Said::Open(open) if open.starts_with("item")));
                 let task = Said::Leaf(format!("task {}", if done { "done" } else { "todo" }));
                 out.insert(item.map_or(out.len(), |i| i + 1), task);
             }
@@ -232,15 +263,43 @@ fn said<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Vec<Said> {
                         if let Some(state) = tag.named_str("task") {
                             task = Some(format!("task {state}"));
                         }
-                        let ordered = open.last().is_some_and(|(parent, _)| parent == "list ordered");
-                        Some(if ordered { format!("item {}", string(0)) } else { "item".to_string() })
+                        let ordered = open
+                            .last()
+                            .is_some_and(|(parent, _)| parent == "list ordered");
+                        Some(if ordered {
+                            format!("item {}", string(0))
+                        } else {
+                            "item".to_string()
+                        })
                     }
                     "Style" => Some(symbol(0)),
-                    "Link" => Some(format!("link {:?} {:?}", string(0), tag.named_str("title").unwrap_or(""))),
-                    "Image" => Some(format!("image {:?} {:?}", string(0), tag.named_str("title").unwrap_or(""))),
+                    "Link" => Some(format!(
+                        "link {:?} {:?}",
+                        string(0),
+                        tag.named_str("title").unwrap_or("")
+                    )),
+                    "Image" => Some(format!(
+                        "image {:?} {:?}",
+                        string(0),
+                        tag.named_str("title").unwrap_or("")
+                    )),
                     "Table" => Some("table".to_string()),
-                    "Row" => Some(if tag.params.is_empty() { "row" } else { "row head" }.to_string()),
-                    "Cell" => Some(format!("cell {}", if tag.params.is_empty() { "none".to_string() } else { symbol(0) })),
+                    "Row" => Some(
+                        if tag.params.is_empty() {
+                            "row"
+                        } else {
+                            "row head"
+                        }
+                        .to_string(),
+                    ),
+                    "Cell" => Some(format!(
+                        "cell {}",
+                        if tag.params.is_empty() {
+                            "none".to_string()
+                        } else {
+                            symbol(0)
+                        }
+                    )),
                     "Footnote" => Some(format!("footnote {:?}", string(0))),
                     "Literal" => {
                         leaf = Some(("code".to_string(), String::new()));
@@ -277,7 +336,11 @@ fn said<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Vec<Said> {
                 depth -= 1;
                 match open.pop() {
                     Some((_, Some((kind, text)))) => {
-                        let text = if kind == "comment" { text.trim().to_string() } else { text };
+                        let text = if kind == "comment" {
+                            text.trim().to_string()
+                        } else {
+                            text
+                        };
                         out.push(Said::Leaf(format!("{kind} {text:?}")));
                     }
                     Some((kind, None)) if !kind.is_empty() => out.push(Said::Close),
@@ -296,8 +359,13 @@ fn difference(ours: &[Said], theirs: &[Said]) -> Option<String> {
         return None;
     }
     let at = ours.iter().zip(theirs).take_while(|(a, b)| a == b).count();
-    let window = |said: &[Said]| format!("{:?}", &said[at.saturating_sub(3)..said.len().min(at + 4)]);
-    Some(format!("at {at}\nours: {}\nreference: {}", window(ours), window(theirs)))
+    let window =
+        |said: &[Said]| format!("{:?}", &said[at.saturating_sub(3)..said.len().min(at + 4)]);
+    Some(format!(
+        "at {at}\nours: {}\nreference: {}",
+        window(ours),
+        window(theirs)
+    ))
 }
 
 fn read<'a>(src: &'a str, diagnostics: &'a Diagnostics) -> impl Iterator<Item = Event<'a>> {
@@ -313,9 +381,22 @@ fn over_fixtures(what: &str, check: impl Fn(&str) -> Result<(), String>) {
             failures.push(format!("{}: {why}", path.display()));
         }
     }
-    println!("{what}: {} of {} files", files.len() - failures.len(), files.len());
-    let shown: Vec<&str> = failures.iter().take(5).map(|f| &f[..f.len().min(1500)]).collect();
-    assert!(failures.is_empty(), "{what} failed for {} files:\n{}", failures.len(), shown.join("\n\n"));
+    println!(
+        "{what}: {} of {} files",
+        files.len() - failures.len(),
+        files.len()
+    );
+    let shown: Vec<&str> = failures
+        .iter()
+        .take(5)
+        .map(|f| &f[..f.len().min(1500)])
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{what} failed for {} files:\n{}",
+        failures.len(),
+        shown.join("\n\n")
+    );
 }
 
 #[test]
@@ -371,9 +452,22 @@ fn html_made_from_markdown_shows_what_the_reference_html_shows() {
         if ours == theirs {
             return Ok(());
         }
-        let at = ours.chars().zip(theirs.chars()).take_while(|(a, b)| a == b).count();
-        let window = |text: &str| text.chars().skip(at.saturating_sub(40)).take(100).collect::<String>();
-        Err(format!("\nours:      {}\nreference: {}", window(&ours), window(&theirs)))
+        let at = ours
+            .chars()
+            .zip(theirs.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let window = |text: &str| {
+            text.chars()
+                .skip(at.saturating_sub(40))
+                .take(100)
+                .collect::<String>()
+        };
+        Err(format!(
+            "\nours:      {}\nreference: {}",
+            window(&ours),
+            window(&theirs)
+        ))
     });
 }
 
@@ -382,17 +476,25 @@ fn markdown_which_is_written_still_says_the_same_thing() {
     over_fixtures("written as MarkDown which reads back the same", |src| {
         let diagnostics = Diagnostics::new();
         let before = said(read(src, &diagnostics));
-        let (written, lost) = markdown::to_string(read(src, &diagnostics), lang()).map_err(|e| e.to_string())?;
+        let (written, lost) =
+            markdown::to_string(read(src, &diagnostics), lang()).map_err(|e| e.to_string())?;
         if !lost.is_empty() {
-            return Err(format!("nothing MarkDown says should be beyond MarkDown: {lost:?}"));
+            return Err(format!(
+                "nothing MarkDown says should be beyond MarkDown: {lost:?}"
+            ));
         }
         if let Some(changed) = difference(&said(read(&written, &diagnostics)), &before) {
             return Err(format!("writing changed what it says, {changed}"));
         }
         // Writing what was written changes nothing more.
-        let (again, _) = markdown::to_string(read(&written, &diagnostics), lang()).map_err(|e| e.to_string())?;
+        let (again, _) =
+            markdown::to_string(read(&written, &diagnostics), lang()).map_err(|e| e.to_string())?;
         if again != written {
-            let line = again.lines().zip(written.lines()).position(|(a, b)| a != b).unwrap_or(0);
+            let line = again
+                .lines()
+                .zip(written.lines())
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
             return Err(format!("writing is not settled at line {}", line + 1));
         }
         Ok(())
@@ -408,11 +510,20 @@ fn markdown_which_is_written_as_text_still_says_the_same_thing() {
         let problems = Diagnostics::new();
         let read_back = ir::build(lang().parse(&text, &problems)).map_err(|e| e.to_string())?;
         if !problems.is_empty() {
-            return Err(format!("the %Text has problems: {:?}", problems.take().first()));
+            return Err(format!(
+                "the %Text has problems: {:?}",
+                problems.take().first()
+            ));
         }
         if read_back != stored {
-            let changed = difference(&said(lang().parse(&text, &problems)), &said(read(src, &diagnostics)));
-            return Err(format!("the %Text says something else, {}", changed.unwrap_or_default()));
+            let changed = difference(
+                &said(lang().parse(&text, &problems)),
+                &said(read(src, &diagnostics)),
+            );
+            return Err(format!(
+                "the %Text says something else, {}",
+                changed.unwrap_or_default()
+            ));
         }
         Ok(())
     });
@@ -429,17 +540,29 @@ fn how_much_markdown_comes_back_exactly() {
         let (written, _) = markdown::to_string(read(src, &diagnostics), lang()).unwrap();
         exact += usize::from(written == *src);
     }
-    println!("written back character for character: {exact} of {} files", files.len());
+    println!(
+        "written back character for character: {exact} of {} files",
+        files.len()
+    );
     // The plain fixture is written the way the writer writes.
     let plain = include_str!("markdown/plain.md");
     let diagnostics = Diagnostics::new();
-    assert_eq!(markdown::to_string(read(plain, &diagnostics), lang()).unwrap().0, plain);
+    assert_eq!(
+        markdown::to_string(read(plain, &diagnostics), lang())
+            .unwrap()
+            .0,
+        plain
+    );
 }
 
 fn text_to_markdown(src: &str) -> String {
     let diagnostics = Diagnostics::new();
     let (out, lost) = markdown::to_string(lang().parse(src, &diagnostics), lang()).unwrap();
-    assert!(diagnostics.is_empty() && lost.is_empty(), "{:?} {lost:?}", diagnostics.take());
+    assert!(
+        diagnostics.is_empty() && lost.is_empty(),
+        "{:?} {lost:?}",
+        diagnostics.take()
+    );
     out
 }
 
@@ -458,7 +581,10 @@ fn markdown_becomes_ordinary_text_however_it_was_spelled() {
     let text = "# Title\n\nSome /emphasis/ and *strength* %Link[\"/target\", title=\"T\"]{here} %Comment{note}.\n\n*) a\n*) b\n\n1) x\n2) y\n\nText.\n\n```\ncode\n```\n";
     assert_eq!(markdown_to_text(spelled_one_way), text);
     assert_eq!(markdown_to_text(spelled_another), text);
-    assert_eq!(text_to_markdown(text), spelled_another.replace("<!--note-->", "<!-- note -->"));
+    assert_eq!(
+        text_to_markdown(text),
+        spelled_another.replace("<!--note-->", "<!-- note -->")
+    );
 }
 
 #[test]
@@ -469,10 +595,16 @@ fn text_is_written_as_markdown() {
          <!-- a note -->\n\n1. a\n2. b\n"
     );
     // A marker MarkDown has no form for is kept as text; a bullet it does have is used.
-    assert_eq!(text_to_markdown("\\_) underline\n\\~) strike\n"), "- \\_) underline\n- \\~) strike\n");
+    assert_eq!(
+        text_to_markdown("\\_) underline\n\\~) strike\n"),
+        "- \\_) underline\n- \\~) strike\n"
+    );
     assert_eq!(text_to_markdown("+) a\n+) b\n"), "+ a\n+ b\n");
     // Two lists in a row are given different marks, or MarkDown would read them as one.
-    assert_eq!(text_to_markdown("-) a\n\n-) b\n\n1) c\n\n1) d\n"), "- a\n\n* b\n\n1. c\n\n1) d\n");
+    assert_eq!(
+        text_to_markdown("-) a\n\n-) b\n\n1) c\n\n1) d\n"),
+        "- a\n\n* b\n\n1. c\n\n1) d\n"
+    );
     // Characters which mean something in MarkDown but not in %Text are escaped.
     assert_eq!(
         text_to_markdown("1. not a list, [not a link], <b>, a_b _ and wow!%Link[\"/x\"]{y}\n\\# not a heading\n\n# C# ends in ##"),
@@ -515,7 +647,10 @@ fn a_module_says_what_its_processors_are_to_markdown() {
         .with(Processor::inline("Mystery"));
     let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
     let diagnostics = Diagnostics::new();
-    let events = language.parse("x %Sup{2}, %Stress{really}, %Mystery{what} and %escape{<i>raw</i>}", &diagnostics);
+    let events = language.parse(
+        "x %Sup{2}, %Stress{really}, %Mystery{what} and %escape{<i>raw</i>}",
+        &diagnostics,
+    );
     let (out, lost) = markdown::to_string(events, &language).unwrap();
     assert_eq!(out, "x <sup>2</sup>, *really*, what and <i>raw</i>\n");
     assert_eq!(lost, ["Mystery"]);
@@ -523,7 +658,12 @@ fn a_module_says_what_its_processors_are_to_markdown() {
     // A language in which other processors are what MarkDown is made of reads MarkDown as
     // those processors.
     let mine = Module::new("mine")
-        .with(Processor::block("Doc").body(modtext::module::Body::Blocks).sugar(modtext::module::Sugar::Document).markdown(Role::Document))
+        .with(
+            Processor::block("Doc")
+                .body(modtext::module::Body::Blocks)
+                .sugar(modtext::module::Sugar::Document)
+                .markdown(Role::Document),
+        )
         .with(Processor::block("Para").markdown(Role::Paragraph))
         .with(Processor::inline("Loud").markdown(Role::Strong));
     let language = Language::new([mine]).unwrap();
@@ -536,8 +676,16 @@ fn a_module_says_what_its_processors_are_to_markdown() {
     assert_eq!(read, ["Doc", "Para", "Loud"]);
     // What it has no processor for is not dropped: the check pass says so.
     let diagnostics = Diagnostics::new();
-    language.process(markdown::Source::new("# a heading\n", &language), &diagnostics).for_each(drop);
-    assert_eq!(diagnostics.take()[0].message, "`%MarkDownHeading` is not a known processor");
+    language
+        .process(
+            markdown::Source::new("# a heading\n", &language),
+            &diagnostics,
+        )
+        .for_each(drop);
+    assert_eq!(
+        diagnostics.take()[0].message,
+        "`%MarkDownHeading` is not a known processor"
+    );
 }
 
 #[test]

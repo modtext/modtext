@@ -63,7 +63,9 @@ fn run() -> Result<bool, String> {
     let (Some(command), Some(input)) = (command, input) else {
         return Err(USAGE.to_string());
     };
-    let commands = ["render", "format", "expand", "markdown", "compile", "events", "check"];
+    let commands = [
+        "render", "format", "expand", "markdown", "compile", "events", "check",
+    ];
     if !commands.contains(&command.as_str()) {
         return Err(format!("unknown command `{command}`\n\n{USAGE}"));
     }
@@ -120,12 +122,10 @@ fn run() -> Result<bool, String> {
             None => Box::new(&mut held),
         };
         let made = match command.as_str() {
-            "render" if fragment => {
-                html::render_with(&mut events, language, options, &mut out).map_err(|e| e.to_string())
-            }
-            "render" => {
-                html::render_page(&mut events, language, options, &input, &mut out).map_err(|e| e.to_string())
-            }
+            "render" if fragment => html::render_with(&mut events, language, options, &mut out)
+                .map_err(|e| e.to_string()),
+            "render" => html::render_page(&mut events, language, options, &input, &mut out)
+                .map_err(|e| e.to_string()),
             "format" => format::write(&mut events, language, &mut out).map_err(|e| e.to_string()),
             "expand" => longform::write(&mut events, language, &mut out).map_err(|e| e.to_string()),
             "markdown" => match markdown::write(&mut events, language, &mut out) {
@@ -163,7 +163,9 @@ fn run() -> Result<bool, String> {
         }
         (Some(temporary), _) => drop(std::fs::remove_file(temporary)),
         _ if finished == Ok(true) => {
-            std::io::stdout().write_all(&held).map_err(|e| e.to_string())?;
+            std::io::stdout()
+                .write_all(&held)
+                .map_err(|e| e.to_string())?;
         }
         _ => {}
     }

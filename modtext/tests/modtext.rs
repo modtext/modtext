@@ -59,13 +59,23 @@ fn assert_round_trips(src: &str) {
     let compiled = compile(src);
     let expanded = long(src);
     assert_eq!(long(&expanded), expanded, "long form is not stable");
-    assert!(compile(&expanded) == compiled, "long form changed the document");
+    assert!(
+        compile(&expanded) == compiled,
+        "long form changed the document"
+    );
     let diagnostics = Diagnostics::new();
     Parser::new(&expanded, lang(), &diagnostics).for_each(drop);
-    assert!(diagnostics.is_empty(), "long form has problems: {:?}", problems(&expanded, &diagnostics));
+    assert!(
+        diagnostics.is_empty(),
+        "long form has problems: {:?}",
+        problems(&expanded, &diagnostics)
+    );
 
     let written = format::to_string(lang().parse(src, &Diagnostics::new()), lang()).unwrap();
-    assert!(compile(&written) == compiled, "shorthand changed the document:\n{written}");
+    assert!(
+        compile(&written) == compiled,
+        "shorthand changed the document:\n{written}"
+    );
     assert_eq!(
         format::to_string(lang().parse(&written, &Diagnostics::new()), lang()).unwrap(),
         written,
@@ -73,7 +83,10 @@ fn assert_round_trips(src: &str) {
     );
 
     let doc = Doc::from_bytes(&compiled).unwrap();
-    assert!(ir::build(doc.events()).unwrap() == compiled, "IR did not round trip");
+    assert!(
+        ir::build(doc.events()).unwrap() == compiled,
+        "IR did not round trip"
+    );
     assert_eq!(longform::to_string(doc.events(), lang()).unwrap(), expanded);
 }
 
@@ -103,12 +116,18 @@ fn symbols_in_prose_are_left_alone() {
         fragment("modular/extensible and/or snake_case_name, 2 * 3 * 4, (/formatting)"),
         "<p>modular/extensible and/or snake_case_name, 2 * 3 * 4, (/formatting)</p>\n"
     );
-    assert_eq!(fragment("%Text is 100% text"), "<p>%Text is 100% text</p>\n");
+    assert_eq!(
+        fragment("%Text is 100% text"),
+        "<p>%Text is 100% text</p>\n"
+    );
 }
 
 #[test]
 fn escapes() {
-    assert_eq!(fragment(r"\*not bold\* and \\"), "<p>*not bold* and \\</p>\n");
+    assert_eq!(
+        fragment(r"\*not bold\* and \\"),
+        "<p>*not bold* and \\</p>\n"
+    );
     assert_eq!(fragment(r"\**bold*\*"), "<p>*<strong>bold</strong>*</p>\n");
     assert_eq!(fragment(r"\%Comment{shown}"), "<p>%Comment{shown}</p>\n");
 }
@@ -119,7 +138,10 @@ fn a_closer_pairs_with_the_nearest_opener_and_the_rest_is_text() {
         fragment("*bold /both* italic/"),
         "<p><strong>bold /both</strong> italic/</p>\n"
     );
-    assert_eq!(fragment("an *unclosed opener"), "<p>an *unclosed opener</p>\n");
+    assert_eq!(
+        fragment("an *unclosed opener"),
+        "<p>an *unclosed opener</p>\n"
+    );
     // A style cannot close outside the block it opened in.
     assert_eq!(
         fragment("say %Quote{an *unclosed} opener*"),
@@ -129,7 +151,8 @@ fn a_closer_pairs_with_the_nearest_opener_and_the_rest_is_text() {
 
 #[test]
 fn headings_comments_and_literals() {
-    let src = "# Title\n; hidden\n\nText with `code <b>` and `[sh] ls`.\n\n```rust\nlet x = *y*;\n```\n";
+    let src =
+        "# Title\n; hidden\n\nText with `code <b>` and `[sh] ls`.\n\n```rust\nlet x = *y*;\n```\n";
     assert_eq!(
         fragment(src),
         "<h1>Title</h1>\n<p>Text with <code>code &lt;b&gt;</code> and <code data-processor=\"sh\">ls</code>.</p>\n\
@@ -144,7 +167,10 @@ fn lists() {
         fragment("1) one\n2) two\nstill two\n"),
         "<ol>\n<li value=\"1\">one</li>\n<li value=\"2\">two\nstill two</li>\n</ol>\n"
     );
-    assert_eq!(long("3) c\n4) d"), "%List[ordered]{\n    %Item[\"3\"]{c}\n    %Item[\"4\"]{d}\n}\n");
+    assert_eq!(
+        long("3) c\n4) d"),
+        "%List[ordered]{\n    %Item[\"3\"]{c}\n    %Item[\"4\"]{d}\n}\n"
+    );
     // Any other markers are shown as written.
     assert_eq!(
         fragment("\\*) bold\n\\_) underline"),
@@ -153,11 +179,17 @@ fn lists() {
     );
     assert!(fragment("1) a\n3) c").starts_with("<ul class=\"list\">"));
     // Markers which are all the same symbol make an unordered list, shown with bullets.
-    assert_eq!(fragment("-) a\n-) b"), "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n");
+    assert_eq!(
+        fragment("-) a\n-) b"),
+        "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n"
+    );
     assert_eq!(long("*) a"), "%List[unordered]{\n    %Item[\"*\"]{a}\n}\n");
     assert!(fragment("a) one\na) one").contains("<span class=\"marker\">a)</span> one"));
     // A marker in the middle of a paragraph does not start a list.
-    assert_eq!(fragment("there are\n2) things"), "<p>there are\n2) things</p>\n");
+    assert_eq!(
+        fragment("there are\n2) things"),
+        "<p>there are\n2) things</p>\n"
+    );
 }
 
 #[test]
@@ -186,7 +218,10 @@ fn a_processor_can_rewrite_its_blocks_without_seeing_formatted_output() {
     // Shouting changes the text and leaves the structure inside it alone.
     fn shout<'a>(block: Vec<Event<'a>>, _: &Language) -> Vec<Event<'a>> {
         let last = block.len() - 1;
-        let inside = block.into_iter().enumerate().filter(|(i, _)| *i != 0 && *i != last);
+        let inside = block
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 0 && *i != last);
         inside
             .map(|(_, event)| match event {
                 Event::Text(text) => Event::Text(text.to_uppercase().into()),
@@ -270,7 +305,10 @@ fn nesting_too_deeply_is_an_error() {
     let (out, problems) = render(&deep);
     assert_eq!(out.matches("<blockquote>").count(), limit);
     assert_eq!(problems.len(), 2);
-    assert!(problems[0].ends_with("`%Quote` is nested more than 128 deep"), "{problems:?}");
+    assert!(
+        problems[0].ends_with("`%Quote` is nested more than 128 deep"),
+        "{problems:?}"
+    );
     assert_round_trips(&deep);
     assert_round_trips(&format!("{}x{}", "*a ".repeat(500), " a*".repeat(500)));
 }
@@ -309,7 +347,10 @@ fn misused_processors_are_reported_where_they_are_written() {
         check("\n%Heading[7]{x}"),
         ["2:1: `%Heading` expects a whole number from 1 to 6"]
     );
-    assert_eq!(check("%Quote[loud]{x}"), ["1:1: `%Quote` expects no parameters"]);
+    assert_eq!(
+        check("%Quote[loud]{x}"),
+        ["1:1: `%Quote` expects no parameters"]
+    );
     assert_eq!(
         check("%Item[\"1\"]{stray}"),
         ["1:1: `%Item` may only appear directly inside `%List`"]
@@ -318,7 +359,10 @@ fn misused_processors_are_reported_where_they_are_written() {
         check("%List{stray}"),
         ["1:1: text is not allowed directly inside `%List`"]
     );
-    assert_eq!(check("%Literal[sh]{ls} and %LiteralBlock{x}"), [] as [&str; 0]);
+    assert_eq!(
+        check("%Literal[sh]{ls} and %LiteralBlock{x}"),
+        [] as [&str; 0]
+    );
 }
 
 #[test]
@@ -327,7 +371,10 @@ fn a_stored_document_is_checked_too() {
     let doc = Doc::from_bytes(&compiled).unwrap();
     let diagnostics = Diagnostics::new();
     lang().process(doc.events(), &diagnostics).for_each(drop);
-    assert_eq!(problems("", &diagnostics), ["`%Nope` is not a known processor"]);
+    assert_eq!(
+        problems("", &diagnostics),
+        ["`%Nope` is not a known processor"]
+    );
     // Rendering what the language does not know is refused rather than guessed at.
     let err = html::to_string(doc.events(), lang()).unwrap_err();
     assert_eq!(err.to_string(), "%Nope is not a known processor");
@@ -347,7 +394,10 @@ fn a_module_adds_processors_and_their_shorthand_to_the_language() {
     let src = "the 2 ^nd^ of *May*\n\n%Aside{a note}";
     let diagnostics = Diagnostics::new();
     let out = html::to_string(language.parse(src, &diagnostics), &language).unwrap();
-    assert_eq!(out, "<p>the 2 <sup>nd</sup> of <strong>May</strong></p>\n<aside>a note</aside>\n");
+    assert_eq!(
+        out,
+        "<p>the 2 <sup>nd</sup> of <strong>May</strong></p>\n<aside>a note</aside>\n"
+    );
     assert!(diagnostics.is_empty());
     assert_eq!(
         longform::to_string(language.parse(src, &diagnostics), &language).unwrap(),
@@ -366,18 +416,30 @@ fn a_module_adds_processors_and_their_shorthand_to_the_language() {
 fn shorthand_exists_only_if_a_module_provides_it() {
     let plain = Language::new([standard::document(), standard::literals()]).unwrap();
     let diagnostics = Diagnostics::new();
-    let out = html::to_string(plain.parse("no *styles* here\n1) or lists", &diagnostics), &plain);
+    let out = html::to_string(
+        plain.parse("no *styles* here\n1) or lists", &diagnostics),
+        &plain,
+    );
     assert_eq!(out.unwrap(), "<p>no *styles* here\n1) or lists</p>\n");
     assert!(diagnostics.is_empty());
 }
 
 #[test]
 fn modules_which_disagree_cannot_form_a_language() {
-    let clash = |processor| Language::new(standard::modules().into_iter().chain([Module::new("x").with(processor)])).err();
+    let clash = |processor| {
+        Language::new(
+            standard::modules()
+                .into_iter()
+                .chain([Module::new("x").with(processor)]),
+        )
+        .err()
+    };
     let star = Sugar::delimiter("*", []);
     assert_eq!(
         clash(Processor::inline("Strong").sugar(star)),
-        Some(LanguageError::SugarConflict("the shorthand `*`...`*`".into()))
+        Some(LanguageError::SugarConflict(
+            "the shorthand `*`...`*`".into()
+        ))
     );
     assert_eq!(
         clash(Processor::inline("Style")),
@@ -385,7 +447,10 @@ fn modules_which_disagree_cannot_form_a_language() {
     );
     let percent = clash(Processor::inline("Percent").sugar(Sugar::delimiter("%", [])));
     assert!(matches!(percent, Some(LanguageError::BadShorthand(name, _)) if name == "Percent"));
-    assert_eq!(Language::new([standard::styles()]).err(), Some(LanguageError::NoDocument));
+    assert_eq!(
+        Language::new([standard::styles()]).err(),
+        Some(LanguageError::NoDocument)
+    );
 }
 
 #[test]
@@ -431,26 +496,52 @@ fn every_sink_rejects_malformed_streams_the_same_way() {
     ];
     for (events, expected) in cases {
         assert_eq!(ir::build(events.clone()), Err(expected), "{events:?}");
-        assert_eq!(longform::to_string(events.clone(), lang()), Err(expected), "{events:?}");
+        assert_eq!(
+            longform::to_string(events.clone(), lang()),
+            Err(expected),
+            "{events:?}"
+        );
         match html::to_string(events.clone(), lang()) {
             Err(html::RenderError::Stream(error)) => assert_eq!(error, expected, "{events:?}"),
             other => panic!("{events:?}: {other:?}"),
         }
     }
-    assert_eq!(Doc::from_bytes(b"definitely not a document").err(), Some(ir::ReadError::NotADocument));
-    assert_eq!(Doc::from_bytes(b"").err(), Some(ir::ReadError::NotADocument));
+    assert_eq!(
+        Doc::from_bytes(b"definitely not a document").err(),
+        Some(ir::ReadError::NotADocument)
+    );
+    assert_eq!(
+        Doc::from_bytes(b"").err(),
+        Some(ir::ReadError::NotADocument)
+    );
     // A stored document says what it is, and what is damaged is not read.
     let stored = compile("some *text*");
     assert!(ir::is_document(&stored) && &stored[4..8] == b"MTX1");
-    assert!(matches!(Doc::from_bytes(&stored[..stored.len() / 2]).err(), Some(ir::ReadError::Malformed(_))));
+    assert!(matches!(
+        Doc::from_bytes(&stored[..stored.len() / 2]).err(),
+        Some(ir::ReadError::Malformed(_))
+    ));
 }
 
 #[test]
 fn hostile_input_is_handled_in_bounded_stack_and_time() {
     let units = [
-        "*a /b _c ~d ", "%Quote{ ", "%Quote{*", "%Comment{ { ", "a` ", "*a* ", "%Quote[", "\\",
-        "%Quote[\"x", "%Quote{ x\n\n", "%Comment{ x\n\n", "%Comment{ { x\n\n", "1) *a\n",
-        "%Quote{ %Comment{ ", "%Quote{x} ", "```\n",
+        "*a /b _c ~d ",
+        "%Quote{ ",
+        "%Quote{*",
+        "%Comment{ { ",
+        "a` ",
+        "*a* ",
+        "%Quote[",
+        "\\",
+        "%Quote[\"x",
+        "%Quote{ x\n\n",
+        "%Comment{ x\n\n",
+        "%Comment{ { x\n\n",
+        "1) *a\n",
+        "%Quote{ %Comment{ ",
+        "%Quote{x} ",
+        "```\n",
     ];
     for unit in units {
         let src = unit.repeat(20_000);
@@ -497,9 +588,18 @@ fn a_document_may_hold_any_address_but_html_only_follows_harmless_ones() {
          <span class=\"unfollowed\" title=\"crate::module::Type\">b</span> \
          <span class=\"unfollowed\" title=\"data:text/html,x\">c</span></p>\n"
     );
-    for address in [" JaVa\tScript:alert(1)", "vbscript:x", "data:image/png;base64,AAAA", "file:///etc/passwd", "x-app://do"] {
+    for address in [
+        " JaVa\tScript:alert(1)",
+        "vbscript:x",
+        "data:image/png;base64,AAAA",
+        "file:///etc/passwd",
+        "x-app://do",
+    ] {
         let out = fragment(&format!("%Link[\"{address}\"]{{x}}"));
-        assert!(out.contains("unfollowed") && !out.contains("href"), "{address}: {out}");
+        assert!(
+            out.contains("unfollowed") && !out.contains("href"),
+            "{address}: {out}"
+        );
     }
     assert_eq!(
         fragment("%Link[\"https://example.com/a?b=1&c=2\"]{a} %Link[\"../x.html#y\"]{b} %Link[\"mailto:a@b.c\"]{c} %Link[\"//cdn/x\"]{d}"),
@@ -534,14 +634,31 @@ fn web() -> Module {
             // [text](address)
             Processor::inline("Ref")
                 .params([ParamKind::Str])
-                .sugar(Sugar::text([Part::Lit("["), Part::Body, Part::Lit("]("), Part::Param(Capture::Str), Part::Lit(")")]))
-                .html(move |tag, _| Ok(Handling::wrap(format!("<a href=\"{}\">", address(tag)?), "</a>"))),
+                .sugar(Sugar::text([
+                    Part::Lit("["),
+                    Part::Body,
+                    Part::Lit("]("),
+                    Part::Param(Capture::Str),
+                    Part::Lit(")"),
+                ]))
+                .html(move |tag, _| {
+                    Ok(Handling::wrap(
+                        format!("<a href=\"{}\">", address(tag)?),
+                        "</a>",
+                    ))
+                }),
         )
         .with(
             // ![description](address)
             Processor::inline("Pic")
                 .params([ParamKind::Str])
-                .sugar(Sugar::text([Part::Lit("!["), Part::Body, Part::Lit("]("), Part::Param(Capture::Str), Part::Lit(")")]))
+                .sugar(Sugar::text([
+                    Part::Lit("!["),
+                    Part::Body,
+                    Part::Lit("]("),
+                    Part::Param(Capture::Str),
+                    Part::Lit(")"),
+                ]))
                 .html(move |tag, _| {
                     Ok(Handling::TextOnly {
                         open: format!("<img src=\"{}\" alt=\"", address(tag)?).into(),
@@ -553,8 +670,14 @@ fn web() -> Module {
             // [^name], which has no body at all
             Processor::inline("Note")
                 .params([ParamKind::Name])
-                .sugar(Sugar::text([Part::Lit("[^"), Part::Param(Capture::Symbol), Part::Lit("]")]))
-                .html(move |tag, _| Ok(Handling::wrap(format!("<sup>{}</sup>", address(tag)?), ""))),
+                .sugar(Sugar::text([
+                    Part::Lit("[^"),
+                    Part::Param(Capture::Symbol),
+                    Part::Lit("]"),
+                ]))
+                .html(move |tag, _| {
+                    Ok(Handling::wrap(format!("<sup>{}</sup>", address(tag)?), ""))
+                }),
         )
         .with(
             // ==text==, with a symbol of two characters
@@ -578,8 +701,18 @@ fn web() -> Module {
             // @name: text, a line with a parameter written in it
             Processor::block("Key")
                 .params([ParamKind::Name])
-                .sugar(Sugar::line([Part::Lit("@"), Part::Param(Capture::Symbol), Part::Lit(": "), Part::Body]))
-                .html(move |tag, _| Ok(Handling::wrap(format!("<p class=\"{}\">", address(tag)?), "</p>\n"))),
+                .sugar(Sugar::line([
+                    Part::Lit("@"),
+                    Part::Param(Capture::Symbol),
+                    Part::Lit(": "),
+                    Part::Body,
+                ]))
+                .html(move |tag, _| {
+                    Ok(Handling::wrap(
+                        format!("<p class=\"{}\">", address(tag)?),
+                        "</p>\n",
+                    ))
+                }),
         )
 }
 
@@ -607,7 +740,10 @@ fn a_module_can_define_forms_of_shorthand_the_parser_was_never_told_about() {
          %Key[author]{Ada %Style[bold]{L}}\n"
     );
     // The printer writes the same shorthand back, from the same definitions.
-    assert_eq!(format::to_string(language.parse(src, &diagnostics), &language).unwrap(), src);
+    assert_eq!(
+        format::to_string(language.parse(src, &diagnostics), &language).unwrap(),
+        src
+    );
 }
 
 #[test]
@@ -619,18 +755,32 @@ fn text_which_only_looks_like_module_shorthand_is_left_alone_and_written_back_sa
         render("a [bracket] and (parentheses), wow! and a ] ( apart, 2 == 2, a ==b and [^not a name]"),
         "<p>a [bracket] and (parentheses), wow! and a ] ( apart, 2 == 2, a ==b and [^not a name]</p>\n"
     );
-    assert_eq!(render("\\[not](a link) and [one](with \\) in it)"), "<p>[not](a link) and <a href=\"with ) in it\">one</a></p>\n");
+    assert_eq!(
+        render("\\[not](a link) and [one](with \\) in it)"),
+        "<p>[not](a link) and <a href=\"with ) in it\">one</a></p>\n"
+    );
     // A body is closed by the nearest thing which could close it.
     assert_eq!(render("[a [b](c) d"), "<p>[a <a href=\"c\">b</a> d</p>\n");
-    assert_eq!(render("[a ![b](c) d](e)"), "<p><a href=\"e\">a <img src=\"c\" alt=\"b\"> d</a></p>\n");
+    assert_eq!(
+        render("[a ![b](c) d](e)"),
+        "<p><a href=\"e\">a <img src=\"c\" alt=\"b\"> d</a></p>\n"
+    );
 
     // Whatever text a document holds, the printer writes it so that it reads back as text.
-    for text in ["[x](y) ![x](y) [^n] ==m== ](", "--- not alone", "wow!", "x]", "a [b"] {
+    for text in [
+        "[x](y) ![x](y) [^n] ==m== ](",
+        "--- not alone",
+        "wow!",
+        "x]",
+        "a [b",
+    ] {
         let mut builder = modtext::DocBuilder::new();
         builder.start("Document", &[]).unwrap();
         builder.start("Paragraph", &[]).unwrap();
         builder.text(text).unwrap();
-        builder.start("Ref", &[Param::Str("u)v\\w".into())]).unwrap();
+        builder
+            .start("Ref", &[Param::Str("u)v\\w".into())])
+            .unwrap();
         builder.text(text).unwrap();
         builder.end().unwrap();
         builder.end().unwrap();
@@ -638,8 +788,14 @@ fn text_which_only_looks_like_module_shorthand_is_left_alone_and_written_back_sa
         let stored = builder.finish().unwrap();
         let doc = Doc::from_bytes(&stored).unwrap();
         let written = format::to_string(doc.events(), &language).unwrap();
-        assert!(ir::build(language.parse(&written, &diagnostics)).unwrap() == stored, "{text:?} written as {written:?}");
-        assert!(written.contains("]("), "the link is still written as shorthand: {written}");
+        assert!(
+            ir::build(language.parse(&written, &diagnostics)).unwrap() == stored,
+            "{text:?} written as {written:?}"
+        );
+        assert!(
+            written.contains("]("),
+            "the link is still written as shorthand: {written}"
+        );
     }
     assert!(diagnostics.is_empty());
 
@@ -651,7 +807,11 @@ fn text_which_only_looks_like_module_shorthand_is_left_alone_and_written_back_sa
 
 #[test]
 fn shorthand_which_could_not_be_read_is_refused_when_the_language_is_made() {
-    let refused = |processor: Processor| match Language::new(standard::modules().into_iter().chain([Module::new("x").with(processor)])) {
+    let refused = |processor: Processor| match Language::new(
+        standard::modules()
+            .into_iter()
+            .chain([Module::new("x").with(processor)]),
+    ) {
         Err(LanguageError::BadShorthand(name, why)) => Some((name, why)),
         _ => None,
     };
@@ -661,17 +821,36 @@ fn shorthand_which_could_not_be_read_is_refused_when_the_language_is_made() {
         Sugar::text([Part::Lit("a"), Part::Body, Part::Lit("a")]),
         Sugar::text([Part::Lit("<"), Part::Param(Capture::Str)]),
         Sugar::text([Part::Lit("<"), Part::Body]),
-        Sugar::text([Part::Lit("<"), Part::Param(Capture::Str), Part::Lit(">"), Part::Body, Part::Lit("!")]),
-        Sugar::text([Part::Lit("<"), Part::Param(Capture::Str), Part::Param(Capture::Str), Part::Lit(">")]),
+        Sugar::text([
+            Part::Lit("<"),
+            Part::Param(Capture::Str),
+            Part::Lit(">"),
+            Part::Body,
+            Part::Lit("!"),
+        ]),
+        Sugar::text([
+            Part::Lit("<"),
+            Part::Param(Capture::Str),
+            Part::Param(Capture::Str),
+            Part::Lit(">"),
+        ]),
         Sugar::line([Part::Body]),
         Sugar::line([Part::Lit(">"), Part::Body, Part::Lit("<")]),
     ] {
-        assert!(refused(x().sugar(bad.clone())).is_some_and(|(name, _)| name == "X"), "{bad:?}");
+        assert!(
+            refused(x().sugar(bad.clone())).is_some_and(|(name, _)| name == "X"),
+            "{bad:?}"
+        );
     }
-    let (_, why) = refused(x().sugar(Sugar::text([Part::Lit("<"), Part::Param(Capture::Str)]))).unwrap();
+    let (_, why) =
+        refused(x().sugar(Sugar::text([Part::Lit("<"), Part::Param(Capture::Str)]))).unwrap();
     assert_eq!(why, "a parameter or body must be followed by a literal");
     // A processor which holds blocks cannot be written within text.
-    assert!(refused(x().body(modtext::module::Body::Blocks).sugar(Sugar::delimiter("^", []))).is_some());
+    assert!(refused(
+        x().body(modtext::module::Body::Blocks)
+            .sugar(Sugar::delimiter("^", []))
+    )
+    .is_some());
 }
 
 #[test]
@@ -679,7 +858,13 @@ fn html_in_a_document_can_be_shown_instead_of_written() {
     let src = "a %Html{<script>x()</script>} b\n\n%HtmlBlock{<div onclick=\"x()\">\n}";
     let shown = html::Options { raw_html: false };
     let mut out = Vec::new();
-    html::render_with(lang().parse(src, &Diagnostics::new()), lang(), shown, &mut out).unwrap();
+    html::render_with(
+        lang().parse(src, &Diagnostics::new()),
+        lang(),
+        shown,
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "<p>a &lt;script&gt;x()&lt;/script&gt; b</p>\n<pre>&lt;div onclick=&quot;x()&quot;&gt;\n</pre>\n"
@@ -697,7 +882,12 @@ fn a_literal_which_names_a_processor_is_handed_to_it() {
         block.into_iter().map(upper).collect()
     }
     let extras = Module::new("extras")
-        .with(Processor::inline("Shout").takes_literals().rewrite(shout).html(|_, _| Ok(Handling::wrap("<b>", "</b>"))))
+        .with(
+            Processor::inline("Shout")
+                .takes_literals()
+                .rewrite(shout)
+                .html(|_, _| Ok(Handling::wrap("<b>", "</b>"))),
+        )
         .with(Processor::inline("Quiet").html(|_, _| Ok(Handling::wrap("<i>", "</i>"))));
     let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
     let diagnostics = Diagnostics::new();
@@ -767,10 +957,16 @@ fn blocks_hold_blocks() {
 #[test]
 fn how_a_line_is_indented_is_not_part_of_its_text() {
     // However the lines of a paragraph or an item are indented, the text is the same.
-    assert!(compile("a paragraph\n    indented\n\tby a tab") == compile("a paragraph\nindented\nby a tab"));
+    assert!(
+        compile("a paragraph\n    indented\n\tby a tab")
+            == compile("a paragraph\nindented\nby a tab")
+    );
     assert!(compile("1) an item\n   wrapped\n2) next") == compile("1) an item\nwrapped\n2) next"));
     // An item with no blank line in it holds its text; with one, paragraphs.
-    assert_eq!(long("1) a\n   b"), "%List[ordered]{\n    %Item[\"1\"]{a\nb}\n}\n");
+    assert_eq!(
+        long("1) a\n   b"),
+        "%List[ordered]{\n    %Item[\"1\"]{a\nb}\n}\n"
+    );
     assert_eq!(
         long("1) a\n\n   b"),
         "%List[ordered]{\n    %Item[\"1\"]{%Paragraph{a}%Paragraph{b}}\n}\n"
@@ -782,7 +978,10 @@ fn how_a_line_is_indented_is_not_part_of_its_text() {
 #[test]
 fn braces_which_hold_blocks_close_on_a_line_of_their_own() {
     // On one line, a block holds text.  With nothing after its brace, it holds blocks.
-    assert_eq!(fragment("%Quote{some *text*}"), "<blockquote>some <strong>text</strong></blockquote>\n");
+    assert_eq!(
+        fragment("%Quote{some *text*}"),
+        "<blockquote>some <strong>text</strong></blockquote>\n"
+    );
     assert_eq!(
         fragment("%Quote{\n    # Indented as\n\n    you like\n}\n\nafter"),
         "<blockquote><h1>Indented as</h1>\n<p>you like</p>\n</blockquote>\n<p>after</p>\n"
@@ -792,14 +991,24 @@ fn braces_which_hold_blocks_close_on_a_line_of_their_own() {
         "<blockquote><blockquote><p>inner</p>\n</blockquote>\n<p>outer</p>\n</blockquote>\n"
     );
     let (out, problems) = render("%Quote{\nnever closed\n\nmore");
-    assert_eq!(out, "<blockquote><p>never closed</p>\n<p>more</p>\n</blockquote>\n");
+    assert_eq!(
+        out,
+        "<blockquote><p>never closed</p>\n<p>more</p>\n</blockquote>\n"
+    );
     assert_eq!(problems, ["1:1: `%Quote{` is never closed"]);
 
     // Nesting as deep as is allowed, and deeper, by braces and by indentation.
     let braces = format!("{}x\n{}", "%Quote{\n".repeat(300), "}\n".repeat(300));
     let (out, problems) = render(&braces);
-    assert_eq!(out.matches("<blockquote>").count(), modtext::parser::MAX_NESTING);
-    assert!(problems[0].ends_with("`%Quote` is nested more than 128 deep"), "{:?}", problems.first());
+    assert_eq!(
+        out.matches("<blockquote>").count(),
+        modtext::parser::MAX_NESTING
+    );
+    assert!(
+        problems[0].ends_with("`%Quote` is nested more than 128 deep"),
+        "{:?}",
+        problems.first()
+    );
     let mut items = String::new();
     for depth in 0..300 {
         items.push_str(&format!("{}-) item\n", "   ".repeat(depth)));
@@ -821,7 +1030,9 @@ fn footnotes_are_numbered_in_the_order_they_are_met() {
          <aside class=\"footnote\" id=\"fn-unused\"><sup>3</sup>\n<p>nobody asked</p>\n</aside>\n"
     );
     // The numbers are part of the document from then on, and numbering it again changes nothing.
-    assert!(long(src).starts_with("%Paragraph{One%FootnoteRef[\"zebra\", number=1]{}, two%FootnoteRef[\"apple\", number=2]{}"));
+    assert!(long(src).starts_with(
+        "%Paragraph{One%FootnoteRef[\"zebra\", number=1]{}, two%FootnoteRef[\"apple\", number=2]{}"
+    ));
     assert_round_trips(src);
 }
 
@@ -846,7 +1057,9 @@ fn a_pass_sees_the_whole_document_and_keeps_what_it_needs() {
                     // The document is ending: say the count before it does.
                     if self.depth == 0 {
                         out.push(Event::start("Paragraph", vec![], modtext::Span::new(0, 0)));
-                        out.push(Event::Text(format!("{} paragraphs", self.paragraphs).into()));
+                        out.push(Event::Text(
+                            format!("{} paragraphs", self.paragraphs).into(),
+                        ));
                         out.push(Event::End);
                     }
                 }
@@ -855,10 +1068,18 @@ fn a_pass_sees_the_whole_document_and_keeps_what_it_needs() {
             out.push(event);
         }
     }
-    let language = Language::new(standard::modules().into_iter().chain([Module::new("tally").pass(Tally::default)])).unwrap();
+    let language = Language::new(
+        standard::modules()
+            .into_iter()
+            .chain([Module::new("tally").pass(Tally::default)]),
+    )
+    .unwrap();
     let diagnostics = Diagnostics::new();
     let render = |src: &str| html::to_string(language.parse(src, &diagnostics), &language).unwrap();
-    assert_eq!(render("one\n\ntwo\n\n-) not one"), "<p>one</p>\n<p>two</p>\n<ul>\n<li>not one</li>\n</ul>\n<p>2 paragraphs</p>\n");
+    assert_eq!(
+        render("one\n\ntwo\n\n-) not one"),
+        "<p>one</p>\n<p>two</p>\n<ul>\n<li>not one</li>\n</ul>\n<p>2 paragraphs</p>\n"
+    );
     // Each document starts the count again.
     assert_eq!(render("only"), "<p>only</p>\n<p>1 paragraphs</p>\n");
 }
@@ -876,7 +1097,10 @@ fn parameters_can_be_given_by_name() {
     // A name the processor does not have, one given twice, or a value in order after a name.
     assert_eq!(check("%Link[\"/a\", color=\"red\"]{x}").len(), 1);
     assert_eq!(check("%Link[\"/a\", title=\"a\", title=\"b\"]{x}").len(), 1);
-    assert_eq!(check("%Link[title=\"a\", \"/a\"]{x}"), ["1:1: the parameters of `%Link` cannot be read"]);
+    assert_eq!(
+        check("%Link[title=\"a\", \"/a\"]{x}"),
+        ["1:1: the parameters of `%Link` cannot be read"]
+    );
     assert_eq!(
         check("%Item[\"-\", task=later]{x}")[0],
         "1:1: `%Item` expects a string, optionally task= one of done|todo"

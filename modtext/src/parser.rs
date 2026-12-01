@@ -9,8 +9,8 @@
 
 use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Span};
-use std::borrow::Cow;
 use crate::module::{literal_after, params_of, Body, Language, Level, Part};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 /// How deeply blocks and styles may nest.
@@ -203,24 +203,33 @@ impl<'a> Parser<'a> {
                 _ if is_ident(info) => vec![Param::Symbol(Cow::Borrowed(info))],
                 _ => vec![Param::Str(Cow::Borrowed(info))],
             };
-            p.out.push(Event::start(name, params, Span::new(start, self.pos)));
+            p.out
+                .push(Event::start(name, params, Span::new(start, self.pos)));
             // Lines which follow on from each other in the source are one piece of text.
             let mut run: Option<(usize, usize)> = None;
             for (from, to) in lines {
                 match &mut run {
                     Some((_, end)) if *end == from => *end = to,
                     _ => {
-                        p.out.extend(run.map(|(a, b)| Event::Text(Cow::Borrowed(&src[a..b]))));
+                        p.out
+                            .extend(run.map(|(a, b)| Event::Text(Cow::Borrowed(&src[a..b]))));
                         run = Some((from, to));
                     }
                 }
             }
-            p.out.extend(run.filter(|(a, b)| a < b).map(|(a, b)| Event::Text(Cow::Borrowed(&src[a..b]))));
+            p.out.extend(
+                run.filter(|(a, b)| a < b)
+                    .map(|(a, b)| Event::Text(Cow::Borrowed(&src[a..b]))),
+            );
             p.out.push(Event::End);
             return Some(false);
         }
         if let Some(found) = language.match_line(text.trim_end()) {
-            p.out.push(Event::start(found.rule.processor.as_str(), found.params, line_span));
+            p.out.push(Event::start(
+                found.rule.processor.as_str(),
+                found.params,
+                line_span,
+            ));
             match found.body {
                 Some(body) if found.rule.raw => {
                     if !body.is_empty() {
@@ -257,7 +266,10 @@ impl<'a> Parser<'a> {
         let mut cursor = first.next;
         // The space a line begins with is not part of the text.
         let mut holes = Vec::new();
-        while let Some(line) = self.line(cursor, scope).filter(|line| self.continues(*line, scope)) {
+        while let Some(line) = self
+            .line(cursor, scope)
+            .filter(|line| self.continues(*line, scope))
+        {
             if line.content() > cursor {
                 holes.push((cursor, line.content()));
             }
@@ -270,7 +282,8 @@ impl<'a> Parser<'a> {
         }
         match self.language.paragraph() {
             Some(name) => {
-                p.out.push(Event::start(name, vec![], Span::new(start, end)));
+                p.out
+                    .push(Event::start(name, vec![], Span::new(start, end)));
                 p.run(start, end, scope.depth + 1, holes);
                 p.out.push(Event::End);
             }
@@ -311,7 +324,8 @@ impl<'a> Parser<'a> {
             && scope.depth + 1 < MAX_NESTING;
         if holds_blocks {
             let event = p.out.len();
-            p.out.push(start(name, params, Span::new(line.start, p.pos)));
+            p.out
+                .push(start(name, params, Span::new(line.start, p.pos)));
             self.pos = line.next;
             // What it holds is indented as far as its first line is.
             let mut inner = Scope {
@@ -325,7 +339,10 @@ impl<'a> Parser<'a> {
             while let Some(first) = self.line(ahead, inner) {
                 if !first.is_blank() {
                     let indentation = &first.text[..first.content() - first.start];
-                    inner.indent = indentation.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+                    inner.indent = indentation
+                        .chars()
+                        .map(|c| if c == '\t' { 4 } else { 1 })
+                        .sum();
                     break;
                 }
                 ahead = first.next;
@@ -335,7 +352,8 @@ impl<'a> Parser<'a> {
                 Some(close) if close.text.trim() == "}" => self.pos = close.next,
                 _ => {
                     let message = format!("`%{name}{{` is never closed");
-                    self.diagnostics.report(Some(Span::new(line.start, line.end())), message);
+                    self.diagnostics
+                        .report(Some(Span::new(line.start, line.end())), message);
                 }
             }
             p.out.push(Event::End);
@@ -350,7 +368,9 @@ impl<'a> Parser<'a> {
         }
         // Anything left on the line begins a new paragraph.
         let end = p.pos;
-        let eol = src[end..scope.end].find('\n').map_or(scope.end, |i| end + i);
+        let eol = src[end..scope.end]
+            .find('\n')
+            .map_or(scope.end, |i| end + i);
         let rest = &src[end..eol];
         if rest.trim().is_empty() {
             self.pos = (eol + 1).min(scope.end);
@@ -373,7 +393,11 @@ impl<'a> Parser<'a> {
     ) {
         let src = self.src;
         let list = p.out.len();
-        p.out.push(Event::start(list_name, vec![], Span::new(first.start, first.end())));
+        p.out.push(Event::start(
+            list_name,
+            vec![],
+            Span::new(first.start, first.end()),
+        ));
         let indented = |line: &Line| line.text.starts_with([' ', '\t']);
         let mut item = Some((first, marker, rest));
         let mut cursor = first.next;
@@ -381,7 +405,11 @@ impl<'a> Parser<'a> {
         while let Some((line, marker, rest)) = item.take() {
             // The item's own text begins this many columns in; what is indented under it,
             // further than the marker, belongs to it.
-            let content = if rest.is_empty() { line.end() } else { offset(src, rest) };
+            let content = if rest.is_empty() {
+                line.end()
+            } else {
+                offset(src, rest)
+            };
             let columns = src[line.start..content].chars().count();
             let mut end = line.end();
             let mut loose = false;
@@ -423,7 +451,11 @@ impl<'a> Parser<'a> {
             }
             list_end = end;
 
-            p.out.push(Event::start(item_name, vec![Param::Str(marker)], Span::new(line.start, end)));
+            p.out.push(Event::start(
+                item_name,
+                vec![Param::Str(marker)],
+                Span::new(line.start, end),
+            ));
             if content < end {
                 let inner = Scope {
                     end,
@@ -486,7 +518,10 @@ impl<'a> Iterator for Parser<'a> {
 fn line_at(src: &str, pos: usize) -> (&str, usize) {
     let end = src[pos..].find('\n').map_or(src.len(), |i| pos + i);
     let line = &src[pos..end];
-    (line.strip_suffix('\r').unwrap_or(line), (end + 1).min(src.len()))
+    (
+        line.strip_suffix('\r').unwrap_or(line),
+        (end + 1).min(src.len()),
+    )
 }
 
 /// The byte offset of `part` within `src`.  `part` must be a slice of `src`.
@@ -495,9 +530,16 @@ fn offset(src: &str, part: &str) -> usize {
 }
 
 /// A fenced block's opening line: what follows the fence, the fence, and the processor.
-pub(crate) fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+pub(crate) fn fenced<'a>(
+    language: &'a Language,
+    line: &'a str,
+) -> Option<(&'a str, &'a str, &'a str)> {
     language.fences().find_map(|(symbol, min, name)| {
-        let length: usize = line.chars().take_while(|c| *c == symbol).map(char::len_utf8).sum();
+        let length: usize = line
+            .chars()
+            .take_while(|c| *c == symbol)
+            .map(char::len_utf8)
+            .sum();
         let (fence, info) = line.split_at(length);
         // What follows cannot hold the symbol, or a line of text with a run of it would open one.
         (fence.chars().count() >= min && !info.contains(symbol)).then_some((info, fence, name))
@@ -664,7 +706,8 @@ impl<'a> Inline<'a> {
 
     fn report(&self, origin: usize, end: usize, message: String) {
         if self.quiet != Some(origin) {
-            self.diagnostics.report(Some(Span::new(origin, end)), message);
+            self.diagnostics
+                .report(Some(Span::new(origin, end)), message);
         }
     }
 
@@ -691,8 +734,12 @@ impl<'a> Inline<'a> {
         }
         let src = self.src;
         // A pending opener must stay a separate event so that it can become a `Start`.
-        let pending = self.open.last().is_some_and(|o| o.event + 1 == self.out.len());
-        if let Some(Event::Text(Cow::Borrowed(previous))) = self.out.last_mut().filter(|_| !pending) {
+        let pending = self
+            .open
+            .last()
+            .is_some_and(|o| o.event + 1 == self.out.len());
+        if let Some(Event::Text(Cow::Borrowed(previous))) = self.out.last_mut().filter(|_| !pending)
+        {
             let previous_start = offset(src, previous);
             if previous_start + previous.len() == start {
                 *previous = &src[previous_start..end];
@@ -718,13 +765,18 @@ impl<'a> Inline<'a> {
     /// is left; otherwise it is on the same line and not straight after a backslash.
     fn find(&mut self, literal: &'static str, from: usize, raw: bool) -> Option<usize> {
         let src = self.src;
-        let known = self.absent.iter().find(|a| a.literal == literal && a.raw == raw);
+        let known = self
+            .absent
+            .iter()
+            .find(|a| a.literal == literal && a.raw == raw);
         if known.is_some_and(|a| (a.from..a.to).contains(&from)) {
             return None;
         }
         let bound = match raw {
             true => self.limit,
-            false => src[from..self.limit].find('\n').map_or(self.limit, |i| from + i),
+            false => src[from..self.limit]
+                .find('\n')
+                .map_or(self.limit, |i| from + i),
         };
         let text = &src[from..bound];
         let found = if raw {
@@ -744,7 +796,8 @@ impl<'a> Inline<'a> {
             }
         };
         if found.is_none() {
-            self.absent.retain(|a| !(a.literal == literal && a.raw == raw));
+            self.absent
+                .retain(|a| !(a.literal == literal && a.raw == raw));
             self.absent.push(Absent {
                 literal,
                 raw,
@@ -757,7 +810,11 @@ impl<'a> Inline<'a> {
 
     /// Read the parts of a shorthand which are not markup, from `from`.  Returns the
     /// parameters written, the body if there is one, and where the shorthand ends.
-    fn read_parts(&mut self, parts: &[Part], from: usize) -> Option<(Vec<Param<'a>>, Option<&'a str>, usize)> {
+    fn read_parts(
+        &mut self,
+        parts: &[Part],
+        from: usize,
+    ) -> Option<(Vec<Param<'a>>, Option<&'a str>, usize)> {
         let src = self.src;
         let mut at = from;
         let mut written = Vec::new();
@@ -778,7 +835,11 @@ impl<'a> Inline<'a> {
                         let mut unescaped = String::with_capacity(text.len());
                         let mut chars = text.chars();
                         while let Some(c) = chars.next() {
-                            unescaped.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+                            unescaped.push(if c == '\\' {
+                                chars.next().unwrap_or(c)
+                            } else {
+                                c
+                            });
                         }
                         Cow::Owned(unescaped)
                     } else {
@@ -809,9 +870,17 @@ impl<'a> Inline<'a> {
         let first = text.as_bytes()[0];
 
         // A literal which closes a body pairs with the nearest thing it could close.
-        for close in language.closers(first).iter().filter(|close| text.starts_with(**close)) {
+        for close in language
+            .closers(first)
+            .iter()
+            .filter(|close| text.starts_with(**close))
+        {
             for index in (scope..self.open.len()).rev() {
-                let Opener { open, at: opened, event } = self.open[index];
+                let Opener {
+                    open,
+                    at: opened,
+                    event,
+                } = self.open[index];
                 let Some(rule) = language.wrapping(open, close) else {
                     continue;
                 };
@@ -824,17 +893,23 @@ impl<'a> Inline<'a> {
                 // Anything opened inside and still waiting stays plain text.
                 self.open.truncate(index);
                 let params = params_of(&rule.parts, written);
-                self.out[event] = Event::start(rule.processor.as_str(), params, Span::new(opened, end));
+                self.out[event] =
+                    Event::start(rule.processor.as_str(), params, Span::new(opened, end));
                 self.out.push(Event::End);
                 self.pos = end;
                 return true;
             }
         }
 
-        for rule in language.openers(first).filter(|rule| text.starts_with(rule.open)) {
+        for rule in language
+            .openers(first)
+            .filter(|rule| text.starts_with(rule.open))
+        {
             let len = rule.open.len();
             if rule.close.is_some() {
-                if (rule.flanking && !self.opens(at, len)) || self.depth + self.open.len() >= MAX_NESTING {
+                if (rule.flanking && !self.opens(at, len))
+                    || self.depth + self.open.len() >= MAX_NESTING
+                {
                     continue;
                 }
                 self.open.push(Opener {
@@ -842,14 +917,20 @@ impl<'a> Inline<'a> {
                     at,
                     event: self.out.len(),
                 });
-                self.out.push(Event::Text(Cow::Borrowed(&src[at..at + len])));
+                self.out
+                    .push(Event::Text(Cow::Borrowed(&src[at..at + len])));
                 self.pos = at + len;
                 return true;
             }
             if let Some((written, body, end)) = self.read_parts(&rule.rest, at + len) {
                 let params = params_of(&rule.parts, written);
-                self.out.push(Event::start(rule.processor.as_str(), params, Span::new(at, end)));
-                self.out.extend(body.map(|body| Event::Text(Cow::Borrowed(body))));
+                self.out.push(Event::start(
+                    rule.processor.as_str(),
+                    params,
+                    Span::new(at, end),
+                ));
+                self.out
+                    .extend(body.map(|body| Event::Text(Cow::Borrowed(body))));
                 self.out.push(Event::End);
                 self.pos = end;
                 return true;
@@ -963,7 +1044,11 @@ impl<'a> Inline<'a> {
         let params = self.params();
         if params.is_none() {
             let end = self.pos.clamp(at + 1, self.limit);
-            self.report(origin, end, format!("the parameters of `%{name}` cannot be read"));
+            self.report(
+                origin,
+                end,
+                format!("the parameters of `%{name}` cannot be read"),
+            );
         }
         params
     }
@@ -976,10 +1061,12 @@ impl<'a> Inline<'a> {
         let Some(params) = self.head() else {
             return false;
         };
-        let name_end = src[origin + 1..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
+        let name_end =
+            src[origin + 1..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
         let name = &src[origin + 1..origin + 1 + name_end.unwrap_or(0)];
         let event = self.out.len();
-        self.out.push(start(name, params, Span::new(origin, self.pos)));
+        self.out
+            .push(start(name, params, Span::new(origin, self.pos)));
         let children = self.out.len();
         if self.byte(self.pos) == Some(b'{') {
             self.pos += 1;

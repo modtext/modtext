@@ -36,7 +36,9 @@ pub struct Lines<'a> {
 impl<'a> Lines<'a> {
     pub fn new(src: &'a str) -> Self {
         let breaks = src.bytes().enumerate().filter(|&(_, b)| b == b'\n');
-        let starts = std::iter::once(0).chain(breaks.map(|(i, _)| i + 1)).collect();
+        let starts = std::iter::once(0)
+            .chain(breaks.map(|(i, _)| i + 1))
+            .collect();
         Lines { src, starts }
     }
 

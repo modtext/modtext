@@ -17,8 +17,8 @@
 //! dropped.  A processor MarkDown has no form for is written as its contents alone, and its
 //! name is returned so that the caller can say so.
 
-use crate::event::{Balance, Event, Param, Span, StreamError, Tag};
 use crate::event::WriteError;
+use crate::event::{Balance, Event, Param, Span, StreamError, Tag};
 use crate::module::{Language, Level};
 use pulldown_cmark as md;
 use std::borrow::Cow;
@@ -74,8 +74,20 @@ impl Role {
         use Role::*;
         matches!(
             self,
-            Document | Paragraph | Heading | Quote | List | Item | Table | Row | Cell | Footnote | CodeBlock
-                | HtmlBlock | Comment | Rule
+            Document
+                | Paragraph
+                | Heading
+                | Quote
+                | List
+                | Item
+                | Table
+                | Row
+                | Cell
+                | Footnote
+                | CodeBlock
+                | HtmlBlock
+                | Comment
+                | Rule
         )
     }
 }
@@ -160,10 +172,17 @@ impl<'a> Translator<'a> {
     /// those MarkDown supplies.  A role no processor has is read as a processor nothing knows,
     /// which the check pass then reports.
     /// The same, with a parameter given by name.
-    fn named(&mut self, role: Role, params: Vec<Param<'a>>, named: Option<(&'static str, Param<'a>)>, span: Span) -> i32 {
+    fn named(
+        &mut self,
+        role: Role,
+        params: Vec<Param<'a>>,
+        named: Option<(&'static str, Param<'a>)>,
+        span: Span,
+    ) -> i32 {
         let mut event = self.tag(role, params, span);
         if let Event::Start(tag) = &mut event {
-            tag.named.extend(named.map(|(name, value)| (Cow::Borrowed(name), value)));
+            tag.named
+                .extend(named.map(|(name, value)| (Cow::Borrowed(name), value)));
         }
         self.out.push(event);
         1
@@ -208,9 +227,10 @@ impl<'a> Translator<'a> {
                         break;
                     }
                 }
-                md::Event::Text(t) | md::Event::Code(t) | md::Event::Html(t) | md::Event::InlineHtml(t) => {
-                    text.push_str(&t)
-                }
+                md::Event::Text(t)
+                | md::Event::Code(t)
+                | md::Event::Html(t)
+                | md::Event::InlineHtml(t) => text.push_str(&t),
                 md::Event::SoftBreak | md::Event::HardBreak => text.push('\n'),
                 _ => {}
             }
@@ -243,13 +263,19 @@ impl<'a> Translator<'a> {
                 md::Tag::HtmlBlock => {
                     let text = whole_lines(self.text_to_end());
                     match comment(&text) {
-                        Some(note) => self.leaf(Role::Comment, vec![], Cow::Owned(note.to_string()), span),
+                        Some(note) => {
+                            self.leaf(Role::Comment, vec![], Cow::Owned(note.to_string()), span)
+                        }
                         None => self.leaf(Role::HtmlBlock, vec![], Cow::Owned(text), span),
                     }
                 }
                 md::Tag::List(first) => {
                     self.lists.push(first);
-                    let params = if first.is_some() { symbol("ordered") } else { vec![] };
+                    let params = if first.is_some() {
+                        symbol("ordered")
+                    } else {
+                        vec![]
+                    };
                     self.start(Role::List, params, span)
                 }
                 md::Tag::Item => {
@@ -269,7 +295,12 @@ impl<'a> Translator<'a> {
                 md::Tag::Emphasis => self.start(Role::Emphasis, vec![], span),
                 md::Tag::Strong => self.start(Role::Strong, vec![], span),
                 md::Tag::Strikethrough => self.start(Role::Strikethrough, vec![], span),
-                md::Tag::Link { link_type, dest_url, title, .. } => {
+                md::Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                } => {
                     // `<someone@example.com>` means a link which sends mail.
                     let address = match link_type {
                         md::LinkType::Email => Cow::Owned(format!("mailto:{dest_url}")),
@@ -278,7 +309,9 @@ impl<'a> Translator<'a> {
                     let title = (!title.is_empty()).then(|| ("title", Param::Str(cow(title))));
                     self.named(Role::Link, vec![Param::Str(address)], title, span)
                 }
-                md::Tag::Image { dest_url, title, .. } => {
+                md::Tag::Image {
+                    dest_url, title, ..
+                } => {
                     let title = (!title.is_empty()).then(|| ("title", Param::Str(cow(title))));
                     self.named(Role::Image, vec![Param::Str(cow(dest_url))], title, span)
                 }
@@ -296,7 +329,10 @@ impl<'a> Translator<'a> {
                 md::Tag::TableCell => {
                     let mut alignment = md::Alignment::None;
                     if let Some((alignments, column)) = self.tables.last_mut() {
-                        alignment = alignments.get(*column).copied().unwrap_or(md::Alignment::None);
+                        alignment = alignments
+                            .get(*column)
+                            .copied()
+                            .unwrap_or(md::Alignment::None);
                         *column += 1;
                     }
                     let params = match alignment {
@@ -313,7 +349,8 @@ impl<'a> Translator<'a> {
                 // Extensions which are not switched on, so never seen.  Should that change,
                 // the check pass will say that this is not a known processor.
                 other => {
-                    self.out.push(Event::start(format!("MarkDown{other:?}"), vec![], span));
+                    self.out
+                        .push(Event::start(format!("MarkDown{other:?}"), vec![], span));
                     1
                 }
             },
@@ -341,13 +378,18 @@ impl<'a> Translator<'a> {
             }
             md::Event::HardBreak => self.leaf(Role::Break, vec![], Cow::Borrowed(""), span),
             md::Event::Rule => self.leaf(Role::Rule, vec![], Cow::Borrowed(""), span),
-            md::Event::FootnoteReference(name) => {
-                self.leaf(Role::FootnoteRef, vec![Param::Str(cow(name))], Cow::Borrowed(""), span)
-            }
+            md::Event::FootnoteReference(name) => self.leaf(
+                Role::FootnoteRef,
+                vec![Param::Str(cow(name))],
+                Cow::Borrowed(""),
+                span,
+            ),
             md::Event::TaskListMarker(done) => {
                 let language = self.language;
                 let item = self.out.iter_mut().rev().find_map(|event| match event {
-                    Event::Start(tag) if language.markdown_role(tag) == Some(Role::Item) => Some(tag),
+                    Event::Start(tag) if language.markdown_role(tag) == Some(Role::Item) => {
+                        Some(tag)
+                    }
                     _ => None,
                 });
                 if let Some(item) = item.filter(|item| item.named("task").is_none()) {
@@ -402,7 +444,11 @@ impl<'a> Iterator for Source<'a> {
             match self.state {
                 State::Start => {
                     self.state = State::Body;
-                    return Some(self.blocks.tag(Role::Document, vec![], Span::new(0, self.src.len())));
+                    return Some(self.blocks.tag(
+                        Role::Document,
+                        vec![],
+                        Span::new(0, self.src.len()),
+                    ));
                 }
                 State::Body => match self.blocks.next_block() {
                     Some(events) => self.queue = events.into(),
@@ -451,14 +497,26 @@ enum Open {
     },
     /// How many blocks the item holds, whether the last thing in it was text and not a block,
     /// and how far its contents are indented.
-    Item { blocks: usize, text_last: bool, width: usize },
+    Item {
+        blocks: usize,
+        text_last: bool,
+        width: usize,
+    },
     /// Whether this is the heading row, and the alignment of each cell so far.
-    Row { head: bool, alignments: Vec<&'static str> },
+    Row {
+        head: bool,
+        alignments: Vec<&'static str>,
+    },
     Cell,
     /// Something to write when it ends.
     Close(Cow<'static, str>),
     /// Raw text gathered until the block ends.
-    Raw { role: Role, info: String, text: String, inline: bool },
+    Raw {
+        role: Role,
+        info: String,
+        text: String,
+        inline: bool,
+    },
 }
 
 struct Writer<'w, W> {
@@ -590,7 +648,8 @@ impl<W: io::Write> Writer<'_, W> {
                 '\\' | '`' | '*' | '[' | ']' | '<' | '&' | '~' => true,
                 '_' => {
                     let before = i.checked_sub(1).map_or(self.last, |p| Some(chars[p]));
-                    !(before.is_some_and(char::is_alphanumeric) && next.is_some_and(char::is_alphanumeric))
+                    !(before.is_some_and(char::is_alphanumeric)
+                        && next.is_some_and(char::is_alphanumeric))
                 }
                 '|' => self.cells > 0,
                 // Octothorpes at the end of a heading would be read as closing it.
@@ -629,8 +688,10 @@ impl<W: io::Write> Writer<'_, W> {
     }
 
     fn inline_parent(&self) -> bool {
-        matches!(self.open.last(), Some(Open::Plain | Open::Heading | Open::Cell | Open::Close(_)))
-            || matches!(self.open.last(), Some(Open::Item { blocks: 0, .. }) if !self.fresh)
+        matches!(
+            self.open.last(),
+            Some(Open::Plain | Open::Heading | Open::Cell | Open::Close(_))
+        ) || matches!(self.open.last(), Some(Open::Item { blocks: 0, .. }) if !self.fresh)
     }
 
     /// Note that the enclosing list item holds a block, and separate this one from the last.
@@ -640,7 +701,10 @@ impl<W: io::Write> Writer<'_, W> {
             _ => true,
         };
         let mut tight = false;
-        if let Some(Open::Item { blocks, text_last, .. }) = self.open.last_mut() {
+        if let Some(Open::Item {
+            blocks, text_last, ..
+        }) = self.open.last_mut()
+        {
             // In an item of a list which is not loose nothing is set apart by a blank line,
             // and nor is a block straight after an item's text.
             tight = std::mem::take(text_last) || !loose;
@@ -659,7 +723,10 @@ impl<W: io::Write> Writer<'_, W> {
             return Ok(());
         };
         let mut loose = false;
-        if let Some(Open::List { loose: list_loose, .. }) = self.open.iter_mut().rev().nth(1) {
+        if let Some(Open::List {
+            loose: list_loose, ..
+        }) = self.open.iter_mut().rev().nth(1)
+        {
             *list_loose |= with_paragraph;
             loose = *list_loose;
         }
@@ -787,7 +854,9 @@ impl<W: io::Write> Writer<'_, W> {
                     items: 0,
                     loose: false,
                     mark: None,
-                    avoid: ended_list.filter(|(depth, _)| *depth == self.open.len()).map(|(_, mark)| mark),
+                    avoid: ended_list
+                        .filter(|(depth, _)| *depth == self.open.len())
+                        .map(|(_, mark)| mark),
                     lone: None,
                 }
             }
@@ -796,7 +865,15 @@ impl<W: io::Write> Writer<'_, W> {
                 let mut bullet = "- ".to_string();
                 let mut shown = None;
                 let mut first = true;
-                if let Some(Open::List { ordered, items, mark, avoid, lone, .. }) = self.open.last_mut() {
+                if let Some(Open::List {
+                    ordered,
+                    items,
+                    mark,
+                    avoid,
+                    lone,
+                    ..
+                }) = self.open.last_mut()
+                {
                     *items += 1;
                     first = *items == 1;
                     *lone = None;
@@ -833,7 +910,12 @@ impl<W: io::Write> Writer<'_, W> {
                     None => None,
                 };
                 let width = bullet.len();
-                self.item = Some(PendingItem { first, bullet, task, shown });
+                self.item = Some(PendingItem {
+                    first,
+                    bullet,
+                    task,
+                    shown,
+                });
                 Open::Item {
                     blocks: 0,
                     text_last: false,
@@ -876,12 +958,18 @@ impl<W: io::Write> Writer<'_, W> {
             Some(Role::Link) => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("[")?;
-                Open::Close(Cow::Owned(format!("]({})", link_target(address, tag.named_str("title")))))
+                Open::Close(Cow::Owned(format!(
+                    "]({})",
+                    link_target(address, tag.named_str("title"))
+                )))
             }
             Some(Role::Image) => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("![")?;
-                Open::Close(Cow::Owned(format!("]({})", link_target(address, tag.named_str("title")))))
+                Open::Close(Cow::Owned(format!(
+                    "]({})",
+                    link_target(address, tag.named_str("title"))
+                )))
             }
             Some(Role::Break) => {
                 self.raw("\\\n")?;
@@ -892,7 +980,14 @@ impl<W: io::Write> Writer<'_, W> {
                 self.raw("---")?;
                 Open::Line
             }
-            Some(role @ (Role::Code | Role::CodeBlock | Role::Comment | Role::Verbatim | Role::Html | Role::HtmlBlock)) => {
+            Some(
+                role @ (Role::Code
+                | Role::CodeBlock
+                | Role::Comment
+                | Role::Verbatim
+                | Role::Html
+                | Role::HtmlBlock),
+            ) => {
                 let inline = self.inline_parent();
                 let info = match tag.params.last() {
                     Some(Param::Symbol(info) | Param::Str(info)) => info.to_string(),
@@ -934,7 +1029,13 @@ impl<W: io::Write> Writer<'_, W> {
             Some(Open::Item { width, blocks, .. }) => {
                 self.prefix.truncate(self.prefix.len() - width);
                 self.fresh = false;
-                if let Some(Open::List { loose: true, items: 1, lone, .. }) = self.open.last_mut() {
+                if let Some(Open::List {
+                    loose: true,
+                    items: 1,
+                    lone,
+                    ..
+                }) = self.open.last_mut()
+                {
                     *lone = (blocks == 1).then_some(width);
                 }
                 self.end_line()
@@ -956,7 +1057,12 @@ impl<W: io::Write> Writer<'_, W> {
                 self.raw(" |")
             }
             Some(Open::Close(close)) => self.raw(&close),
-            Some(Open::Raw { role, info, text, inline }) => self.raw_block(role, &info, &text, inline),
+            Some(Open::Raw {
+                role,
+                info,
+                text,
+                inline,
+            }) => self.raw_block(role, &info, &text, inline),
             Some(Open::List { mark, lone, .. }) => {
                 // A list is loose when something in it is set apart by a blank line.  One item
                 // holding one paragraph has nothing to set apart, so a definition which defines
@@ -989,7 +1095,8 @@ impl<W: io::Write> Writer<'_, W> {
             Role::Code => {
                 let ticks = "`".repeat(longest_run(text) + 1);
                 // A space at each end is taken off when read, unless there is nothing but spaces.
-                let spaced = text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
+                let spaced =
+                    text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
                 let pad = text.starts_with('`') || text.ends_with('`') || spaced;
                 let pad = if pad { " " } else { "" };
                 self.raw(&format!("{ticks}{pad}{text}{pad}{ticks}"))
@@ -1057,7 +1164,10 @@ fn link_target(address: &str, title: Option<&str>) -> String {
             '<' | '>' => !plain,
             // An ampersand which begins something read as a character's name.
             '&' => {
-                let name = chars[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '#').count();
+                let name = chars[i + 1..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphanumeric() || **c == '#')
+                    .count();
                 name > 0 && chars.get(i + 1 + name) == Some(&';')
             }
             '\n' | '\r' => continue,
@@ -1072,7 +1182,10 @@ fn link_target(address: &str, title: Option<&str>) -> String {
         out.push('>');
     }
     if let Some(title) = title {
-        out.push_str(&format!(" \"{}\"", title.replace('\\', "\\\\").replace('"', "\\\"")));
+        out.push_str(&format!(
+            " \"{}\"",
+            title.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
     }
     out
 }

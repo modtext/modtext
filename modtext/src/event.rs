@@ -65,7 +65,10 @@ impl<'a> Event<'a> {
 impl<'a> Tag<'a> {
     /// The parameter given by a name, if one was.
     pub fn named(&self, name: &str) -> Option<&Param<'a>> {
-        self.named.iter().find(|(given, _)| given == name).map(|(_, value)| value)
+        self.named
+            .iter()
+            .find(|(given, _)| given == name)
+            .map(|(_, value)| value)
     }
 
     /// The string given by a name, if one was.

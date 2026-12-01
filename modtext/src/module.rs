@@ -109,9 +109,19 @@ impl Signature {
             return "no parameters".to_string();
         }
         let required = self.required.iter().map(ParamKind::describe);
-        let optional = self.optional.iter().map(|k| format!("optionally {}", k.describe()));
-        let named = self.named.iter().map(|(name, k)| format!("optionally {name}= {}", k.describe()));
-        required.chain(optional).chain(named).collect::<Vec<_>>().join(", ")
+        let optional = self
+            .optional
+            .iter()
+            .map(|k| format!("optionally {}", k.describe()));
+        let named = self
+            .named
+            .iter()
+            .map(|(name, k)| format!("optionally {name}= {}", k.describe()));
+        required
+            .chain(optional)
+            .chain(named)
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -144,7 +154,9 @@ impl Capture {
     pub fn write(&self, param: &Param) -> Option<String> {
         match (self, param) {
             (Capture::Str, Param::Str(text)) => Some(text.to_string()),
-            (Capture::Symbol | Capture::Name, Param::Symbol(name)) if is_ident(name) => Some(name.to_string()),
+            (Capture::Symbol | Capture::Name, Param::Symbol(name)) if is_ident(name) => {
+                Some(name.to_string())
+            }
             (Capture::Name, Param::Str(text)) if !is_ident(text) => Some(text.to_string()),
             (Capture::Int, Param::Int(number)) => Some(number.to_string()),
             _ => None,
@@ -178,7 +190,10 @@ pub struct Pattern {
 }
 
 /// The parameters a shorthand passes, given the ones which were written.
-pub fn params_of<'a>(parts: &[Part], written: impl IntoIterator<Item = Param<'a>>) -> Vec<Param<'a>> {
+pub fn params_of<'a>(
+    parts: &[Part],
+    written: impl IntoIterator<Item = Param<'a>>,
+) -> Vec<Param<'a>> {
     let mut written = written.into_iter();
     let mut params = Vec::new();
     for part in parts {
@@ -231,7 +246,10 @@ impl Sugar {
 
     /// A symbol written either side of the body, which only counts where a word could begin
     /// and end.  Every block written this way has the given parameters.
-    pub fn delimiter(symbol: &'static str, params: impl IntoIterator<Item = Param<'static>>) -> Self {
+    pub fn delimiter(
+        symbol: &'static str,
+        params: impl IntoIterator<Item = Param<'static>>,
+    ) -> Self {
         let mut parts = vec![Part::Lit(symbol)];
         parts.extend(params.into_iter().map(Part::Given));
         parts.extend([Part::Body, Part::Lit(symbol)]);
@@ -296,19 +314,26 @@ impl Processor {
 
     /// The parameters every block must have.  Without this a processor takes none.
     pub fn params(mut self, required: impl Into<Vec<ParamKind>>) -> Self {
-        self.signature.get_or_insert_with(Signature::default).required = required.into();
+        self.signature
+            .get_or_insert_with(Signature::default)
+            .required = required.into();
         self
     }
 
     /// Parameters a block may have after its required ones.
     pub fn optional_params(mut self, optional: impl Into<Vec<ParamKind>>) -> Self {
-        self.signature.get_or_insert_with(Signature::default).optional = optional.into();
+        self.signature
+            .get_or_insert_with(Signature::default)
+            .optional = optional.into();
         self
     }
 
     /// A parameter a block may be given by name, written `name=value` after the others.
     pub fn named_param(mut self, name: &'static str, kind: ParamKind) -> Self {
-        self.signature.get_or_insert_with(Signature::default).named.push((name, kind));
+        self.signature
+            .get_or_insert_with(Signature::default)
+            .named
+            .push((name, kind));
         self
     }
 
@@ -355,10 +380,15 @@ impl Processor {
 
     /// The same, for blocks whose parameters begin with these.  MarkDown read as this role is
     /// given them.
-    pub fn markdown_with(mut self, params: impl IntoIterator<Item = Param<'static>>, role: Role) -> Self {
+    pub fn markdown_with(
+        mut self,
+        params: impl IntoIterator<Item = Param<'static>>,
+        role: Role,
+    ) -> Self {
         self.markdown.push((params.into_iter().collect(), role));
         // The most particular first.
-        self.markdown.sort_by_key(|(params, _)| std::cmp::Reverse(params.len()));
+        self.markdown
+            .sort_by_key(|(params, _)| std::cmp::Reverse(params.len()));
         self
     }
 
@@ -551,10 +581,14 @@ fn only<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), LanguageErr
 fn check_literal(literal: &str) -> Result<(), String> {
     let first = literal.chars().next();
     if !first.is_some_and(|c| c.is_ascii_punctuation() && !"\\%{}".contains(c)) {
-        return Err(format!("`{literal}` must begin with a symbol other than \\, %, {{ or }}"));
+        return Err(format!(
+            "`{literal}` must begin with a symbol other than \\, %, {{ or }}"
+        ));
     }
     if literal.contains(['\\', '\n']) {
-        return Err(format!("`{literal}` may not hold a backslash or a line ending"));
+        return Err(format!(
+            "`{literal}` may not hold a backslash or a line ending"
+        ));
     }
     Ok(())
 }
@@ -570,14 +604,19 @@ fn check_rest(rest: &[Part], body_allowed: bool) -> Result<(), String> {
             }
             Part::Count { .. } => return Err("a count may only be used in a line".to_string()),
             Part::Body if !body_allowed => {
-                return Err("a body which is markup must come straight after the opening literal".to_string());
+                return Err(
+                    "a body which is markup must come straight after the opening literal"
+                        .to_string(),
+                );
             }
             Part::Body | Part::Param(_) => {
                 bodies += usize::from(*part == Part::Body);
                 if literal_after(&rest[index + 1..]).is_none() {
                     return Err("a parameter or body must be followed by a literal".to_string());
                 }
-                let next = rest[index + 1..].iter().find(|p| !matches!(p, Part::Given(_)));
+                let next = rest[index + 1..]
+                    .iter()
+                    .find(|p| !matches!(p, Part::Given(_)));
                 if !matches!(next, Some(Part::Lit(_))) {
                     return Err("a parameter or body must be followed by a literal".to_string());
                 }
@@ -625,7 +664,9 @@ impl Language {
                     Sugar::Text(pattern) => {
                         let rule = text_rule(&processor, pattern).map_err(bad)?;
                         let same = |other: &TextRule| {
-                            other.open == rule.open && other.close == rule.close && other.rest == rule.rest
+                            other.open == rule.open
+                                && other.close == rule.close
+                                && other.rest == rule.rest
                         };
                         if language.text_rules.iter().any(same) {
                             let what = match rule.close {
@@ -638,8 +679,14 @@ impl Language {
                     }
                     Sugar::Line(pattern) => {
                         let rule = line_rule(&processor, pattern).map_err(bad)?;
-                        if language.line_rules.iter().any(|other| other.parts == rule.parts) {
-                            return Err(LanguageError::SugarConflict("a line shorthand".to_string()));
+                        if language
+                            .line_rules
+                            .iter()
+                            .any(|other| other.parts == rule.parts)
+                        {
+                            return Err(LanguageError::SugarConflict(
+                                "a line shorthand".to_string(),
+                            ));
                         }
                         language.line_rules.push(rule);
                     }
@@ -648,7 +695,9 @@ impl Language {
                             return Err(bad(format!("`{symbol}` cannot be a fence")));
                         }
                         if language.fences.iter().any(|(other, ..)| other == symbol) {
-                            return Err(LanguageError::SugarConflict(format!("fences of `{symbol}`")));
+                            return Err(LanguageError::SugarConflict(format!(
+                                "fences of `{symbol}`"
+                            )));
                         }
                         language.fences.push((*symbol, *min, name.clone()));
                     }
@@ -658,9 +707,16 @@ impl Language {
                 }
             }
             for (params, role) in &processor.markdown {
-                language.markdown_roles.entry(*role).or_insert_with(|| (name.clone(), params.clone()));
+                language
+                    .markdown_roles
+                    .entry(*role)
+                    .or_insert_with(|| (name.clone(), params.clone()));
             }
-            if language.processors.insert(name.clone(), processor).is_some() {
+            if language
+                .processors
+                .insert(name.clone(), processor)
+                .is_some()
+            {
                 return Err(LanguageError::DuplicateProcessor(name));
             }
         }
@@ -713,7 +769,11 @@ impl Language {
     where
         I: Iterator<Item = Event<'a>>,
     {
-        Checked::new(Passed::new(Rewritten::new(events, self), self), self, diagnostics)
+        Checked::new(
+            Passed::new(Rewritten::new(events, self), self),
+            self,
+            diagnostics,
+        )
     }
 
     pub(crate) fn passes(&self) -> &[PassFactory] {
@@ -727,13 +787,17 @@ impl Language {
     /// What a block is to MarkDown, if it is anything.
     pub fn markdown_role(&self, tag: &Tag) -> Option<Role> {
         let roles = &self.get(&tag.processor)?.markdown;
-        let found = roles.iter().find(|(params, _)| tag.params.starts_with(params));
+        let found = roles
+            .iter()
+            .find(|(params, _)| tag.params.starts_with(params));
         found.map(|(_, role)| *role)
     }
 
     /// The processor which is something to MarkDown, and the parameters which make it so.
     pub fn markdown_processor(&self, role: Role) -> Option<(&str, &[Param<'static>])> {
-        self.markdown_roles.get(&role).map(|(name, params)| (name.as_str(), params.as_slice()))
+        self.markdown_roles
+            .get(&role)
+            .map(|(name, params)| (name.as_str(), params.as_slice()))
     }
 
     /// How a processor's body is read.  An unknown processor's body is read as markup.
@@ -767,7 +831,9 @@ impl Language {
     /// The shorthands within text which open with a literal beginning with this byte, the
     /// longest literal first.
     pub fn openers(&self, byte: u8) -> impl Iterator<Item = &TextRule> {
-        self.openers[byte as usize].iter().map(|&index| &self.text_rules[index])
+        self.openers[byte as usize]
+            .iter()
+            .map(|&index| &self.text_rules[index])
     }
 
     /// The literals beginning with this byte which close a body, longest first.
@@ -786,17 +852,23 @@ impl Language {
 
     /// Read a line as a shorthand, if it is one.
     pub fn match_line<'a>(&'a self, line: &'a str) -> Option<LineMatch<'a>> {
-        self.line_rules.iter().find_map(|rule| match_line(rule, line))
+        self.line_rules
+            .iter()
+            .find_map(|rule| match_line(rule, line))
     }
 
     /// The fences there are: the symbol, how many of it open one, and the processor.
     pub fn fences(&self) -> impl Iterator<Item = (char, usize, &str)> {
-        self.fences.iter().map(|(symbol, min, name)| (*symbol, *min, name.as_str()))
+        self.fences
+            .iter()
+            .map(|(symbol, min, name)| (*symbol, *min, name.as_str()))
     }
 
     /// The list processor and its item processor.
     pub fn list(&self) -> Option<(&str, &'static str)> {
-        self.list.as_ref().map(|(name, item)| (name.as_str(), *item))
+        self.list
+            .as_ref()
+            .map(|(name, item)| (name.as_str(), *item))
     }
 
     /// Whether a byte can mean something within text.
@@ -820,8 +892,8 @@ fn text_rule(processor: &Processor, pattern: &Pattern) -> Result<TextRule, Strin
     check_literal(open)?;
     let after = &parts[at + 1..];
     let body_at = after.iter().position(|part| !is_given(part));
-    let markup_body = processor.body == Body::Markup
-        && matches!(body_at.map(|i| &after[i]), Some(Part::Body));
+    let markup_body =
+        processor.body == Body::Markup && matches!(body_at.map(|i| &after[i]), Some(Part::Body));
     let (close, rest) = if markup_body {
         let after_body = &after[body_at.unwrap() + 1..];
         let close_at = after_body.iter().position(|part| !is_given(part));
@@ -863,8 +935,16 @@ fn line_rule(processor: &Processor, pattern: &Pattern) -> Result<LineRule, Strin
             Part::Count { symbol, max } if !symbol.is_ascii_punctuation() || *max == 0 => {
                 return Err(format!("`{symbol}` cannot be counted"));
             }
-            Part::Body if !last => return Err("a body must be the last thing in a line".to_string()),
-            Part::Param(_) if !last && !matches!(after.iter().find(|p| !matches!(p, Part::Given(_))), Some(Part::Lit(_))) => {
+            Part::Body if !last => {
+                return Err("a body must be the last thing in a line".to_string())
+            }
+            Part::Param(_)
+                if !last
+                    && !matches!(
+                        after.iter().find(|p| !matches!(p, Part::Given(_))),
+                        Some(Part::Lit(_))
+                    ) =>
+            {
                 return Err("a parameter must be followed by a literal or end the line".to_string());
             }
             _ => {}
@@ -895,13 +975,18 @@ fn match_line<'a>(rule: &'a LineRule, line: &'a str) -> Option<LineMatch<'a>> {
             }
             Part::Given(_) => {}
             Part::Param(capture) => {
-                let end = literal_after(&rule.parts[index + 1..]).map_or(Some(rest.len()), |l| rest.find(l))?;
+                let end = literal_after(&rule.parts[index + 1..])
+                    .map_or(Some(rest.len()), |l| rest.find(l))?;
                 written.push(capture.read(Cow::Borrowed(&rest[..end]))?);
                 at += end;
             }
             Part::Body => {
                 // A space sets a body apart from what is before it, and is not part of it.
-                body = Some(if rule.raw { rest.strip_prefix(' ').unwrap_or(rest) } else { rest.trim() });
+                body = Some(if rule.raw {
+                    rest.strip_prefix(' ').unwrap_or(rest)
+                } else {
+                    rest.trim()
+                });
                 at = line.len();
             }
         }

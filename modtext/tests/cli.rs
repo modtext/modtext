@@ -20,7 +20,12 @@ fn modtext(args: &[&str], stdin: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -32,15 +37,30 @@ fn text(bytes: &[u8]) -> String {
 fn a_good_document_is_written_and_the_command_succeeds() {
     let out = modtext(&["render", "-", "--fragment"], "# Hi\n\nsome *text*\n");
     assert!(out.status.success());
-    assert_eq!(text(&out.stdout), "<h1>Hi</h1>\n<p>some <strong>text</strong></p>\n");
+    assert_eq!(
+        text(&out.stdout),
+        "<h1>Hi</h1>\n<p>some <strong>text</strong></p>\n"
+    );
     assert_eq!(text(&out.stderr), "");
 
     let page = modtext(&["render", "-"], "x\n");
-    assert!(text(&page.stdout).starts_with("<!doctype html>") && text(&page.stdout).contains("<p>x</p>"));
+    assert!(
+        text(&page.stdout).starts_with("<!doctype html>")
+            && text(&page.stdout).contains("<p>x</p>")
+    );
 
-    assert_eq!(text(&modtext(&["format", "-"], "%Style[bold]{b}\n").stdout), "*b*\n");
-    assert_eq!(text(&modtext(&["expand", "-"], "*b*\n").stdout), "%Paragraph{%Style[bold]{b}}\n");
-    assert_eq!(text(&modtext(&["markdown", "-"], "*b* and /i/\n").stdout), "**b** and *i*\n");
+    assert_eq!(
+        text(&modtext(&["format", "-"], "%Style[bold]{b}\n").stdout),
+        "*b*\n"
+    );
+    assert_eq!(
+        text(&modtext(&["expand", "-"], "*b*\n").stdout),
+        "%Paragraph{%Style[bold]{b}}\n"
+    );
+    assert_eq!(
+        text(&modtext(&["markdown", "-"], "*b* and /i/\n").stdout),
+        "**b** and *i*\n"
+    );
     assert!(text(&modtext(&["events", "-"], "x\n").stdout).contains("Text(\"x\")"));
 }
 
@@ -48,7 +68,11 @@ fn a_good_document_is_written_and_the_command_succeeds() {
 fn a_document_with_problems_fails_and_nothing_is_written_for_it() {
     let dir = scratch("problems");
     let source = dir.join("bad.mt");
-    std::fs::write(&source, "fine\n\nsee %Nope{x} and %Style[wobbly]{y}\n\n%Comment{ never closed\n").unwrap();
+    std::fs::write(
+        &source,
+        "fine\n\nsee %Nope{x} and %Style[wobbly]{y}\n\n%Comment{ never closed\n",
+    )
+    .unwrap();
     let source = source.to_str().unwrap();
 
     // Every problem is reported, with where it is, and nothing reaches the output.
@@ -69,7 +93,11 @@ fn a_document_with_problems_fails_and_nothing_is_written_for_it() {
     let wanted = dir.join("bad.html");
     let out = modtext(&["render", source, "-o", wanted.to_str().unwrap()], "");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the source should be there");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "only the source should be there"
+    );
 
     // Checking says the same and writes nothing either way.
     assert_eq!(modtext(&["check", source], "").status.code(), Some(1));
@@ -84,27 +112,43 @@ fn every_kind_of_input_becomes_the_same_document() {
     let stored = dir.join("doc.bin");
     let markdown = dir.join("doc.md");
     std::fs::write(&markdown, "# Title\n\nSome **bold** text.\n").unwrap();
-    let from_text = modtext(&["render", "-", "--fragment"], "# Title\n\nSome *bold* text.\n");
+    let from_text = modtext(
+        &["render", "-", "--fragment"],
+        "# Title\n\nSome *bold* text.\n",
+    );
 
     // MarkDown is known by its name, or by being told.
     let by_name = modtext(&["render", markdown.to_str().unwrap(), "--fragment"], "");
-    let by_telling = modtext(&["render", "-", "--from", "md", "--fragment"], "# Title\n\nSome **bold** text.\n");
+    let by_telling = modtext(
+        &["render", "-", "--from", "md", "--fragment"],
+        "# Title\n\nSome **bold** text.\n",
+    );
     assert_eq!(text(&by_name.stdout), text(&from_text.stdout));
     assert_eq!(text(&by_telling.stdout), text(&from_text.stdout));
 
     // A stored document is known by what it holds, whatever it is called.
-    let compiled = modtext(&["compile", "-", "-o", stored.to_str().unwrap()], "# Title\n\nSome *bold* text.\n");
+    let compiled = modtext(
+        &["compile", "-", "-o", stored.to_str().unwrap()],
+        "# Title\n\nSome *bold* text.\n",
+    );
     assert!(compiled.status.success());
     let from_stored = modtext(&["render", stored.to_str().unwrap(), "--fragment"], "");
     assert_eq!(text(&from_stored.stdout), text(&from_text.stdout));
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing temporary is left");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        2,
+        "nothing temporary is left"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn html_in_a_document_is_only_shown_when_asked_not_to_write_it() {
     let source = "a %Html{<b>bold</b>}\n";
-    assert_eq!(text(&modtext(&["render", "-", "--fragment"], source).stdout), "<p>a <b>bold</b></p>\n");
+    assert_eq!(
+        text(&modtext(&["render", "-", "--fragment"], source).stdout),
+        "<p>a <b>bold</b></p>\n"
+    );
     assert_eq!(
         text(&modtext(&["render", "-", "--fragment", "--no-raw-html"], source).stdout),
         "<p>a &lt;b&gt;bold&lt;/b&gt;</p>\n"
@@ -121,7 +165,11 @@ fn what_cannot_be_done_is_said_plainly() {
     assert!(text(&modtext(&["--help"], "").stdout).starts_with("usage: modtext"));
     // MarkDown has no form for some things, and says which.
     let lossy = modtext(&["markdown", "-"], "%Quote{x} %Mystery{y}\n");
-    assert_eq!(lossy.status.code(), Some(1), "an unknown processor is a problem first");
+    assert_eq!(
+        lossy.status.code(),
+        Some(1),
+        "an unknown processor is a problem first"
+    );
 }
 
 /// Every README is written in %Text, and the MarkDown beside it is only that file written as
@@ -135,11 +183,18 @@ fn each_markdown_readme_is_its_readme_written_as_markdown() {
         ("editors/vim/README.mt", "editors/vim/README.md"),
         ("editors/helix/README.mt", "editors/helix/README.md"),
         ("editors/vscode/README.mt", "editors/vscode/README.md"),
-        ("editors/tree-sitter-modtext/README.mt", "editors/tree-sitter-modtext/README.md"),
+        (
+            "editors/tree-sitter-modtext/README.mt",
+            "editors/tree-sitter-modtext/README.md",
+        ),
     ];
     for (source, projection) in readmes {
         let written = modtext(&["markdown", &format!("{root}/{source}")], "");
-        assert!(written.status.success(), "{source}: {}", text(&written.stderr));
+        assert!(
+            written.status.success(),
+            "{source}: {}",
+            text(&written.stderr)
+        );
         let kept = std::fs::read_to_string(format!("{root}/{projection}")).unwrap_or_default();
         assert!(
             text(&written.stdout) == kept,
@@ -148,7 +203,8 @@ fn each_markdown_readme_is_its_readme_written_as_markdown() {
     }
     // The queries Neovim is given are the grammar's own.
     for query in ["highlights.scm", "injections.scm"] {
-        let read = |dir: &str| std::fs::read_to_string(format!("{root}/editors/{dir}/{query}")).unwrap();
+        let read =
+            |dir: &str| std::fs::read_to_string(format!("{root}/editors/{dir}/{query}")).unwrap();
         assert!(
             read("vim/queries/modtext") == read("tree-sitter-modtext/queries"),
             "editors/vim/queries/modtext/{query} is not the grammar's: copy it from editors/tree-sitter-modtext/queries"
@@ -156,5 +212,8 @@ fn each_markdown_readme_is_its_readme_written_as_markdown() {
     }
     // No MarkDown README is kept which is not one of these.
     let top = std::path::Path::new(root).join("README.md");
-    assert!(!top.exists(), "the project's README is README.mt; its MarkDown belongs in .github");
+    assert!(
+        !top.exists(),
+        "the project's README is README.mt; its MarkDown belongs in .github"
+    );
 }

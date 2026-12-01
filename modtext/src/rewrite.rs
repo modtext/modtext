@@ -115,10 +115,7 @@ fn has_rewrite(language: &Language, event: &Event) -> bool {
 }
 
 /// Take the rest of a block whose `Start` has just been read.  Returns whether it was complete.
-fn gather<'a>(
-    events: &mut impl Iterator<Item = Event<'a>>,
-    block: &mut Vec<Event<'a>>,
-) -> bool {
+fn gather<'a>(events: &mut impl Iterator<Item = Event<'a>>, block: &mut Vec<Event<'a>>) -> bool {
     let mut depth = 1usize;
     while depth > 0 {
         let Some(event) = events.next() else {
