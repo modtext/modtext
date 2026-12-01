@@ -1,31 +1,28 @@
 //! MarkDown in and out.
 //!
 //! `Source` reads MarkDown (CommonMark with tables, footnotes, task lists and strikethrough) as
-//! a stream of events using the standard processors, so MarkDown goes through the same passes
-//! and into the same sinks as %Text does.  `write` is a sink which prints events as MarkDown.
+//! a stream of events using the standard processors, and nothing else: no processor here knows
+//! that a document was ever MarkDown.  So MarkDown goes through the same passes and into the
+//! same sinks as %Text does.  `write` is a sink which prints events as MarkDown.
 //!
-//! Reading loses nothing.  What a document says becomes blocks.  How it was spelled, wherever
-//! that is not how `write` would spell the same blocks, is kept beside them in a `%MarkDown`
-//! block holding the source itself.  `write` uses that source for as long as it still reads as
-//! the blocks it is kept with, so MarkDown which is read and written comes back as it was, and
-//! MarkDown which has been edited in between is written from what it now says.
+//! Reading keeps everything MarkDown says.  It does not keep how it was spelled where two
+//! spellings say the same thing: which character marked emphasis, whether a link was written
+//! inline or by reference, how a heading was underlined.  A definition nothing refers to says
+//! nothing, and is not kept.
 //!
-//! Writing is not exact, because %Text says things MarkDown cannot.  Underline is written as
-//! `<u>` HTML and comments as HTML comments.  A list which is not numbered gets one bullet,
-//! and a marker which is not that bullet is kept as the start of its item's text.  The name on an inline literal is dropped.  A
-//! processor MarkDown has no form for is written as its contents alone, and its name is
-//! returned so that the caller can say so.
+//! Writing is not exact either, because %Text says things MarkDown cannot.  Underline is
+//! written as `<u>` HTML.  A list which is not numbered gets one bullet, and a marker which is
+//! not that bullet is kept as the start of its item's text.  The name on an inline literal is
+//! dropped.  A processor MarkDown has no form for is written as its contents alone, and its
+//! name is returned so that the caller can say so.
 
-use crate::event::{normalized, Balance, Event, Param, Span, StreamError, Tag};
+use crate::event::{Balance, Event, Param, Span, StreamError, Tag};
 use crate::longform::Error;
 use pulldown_cmark as md;
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
-
-/// The processor which records how blocks were written in MarkDown.
-pub const SOURCE: &str = "MarkDown";
 
 fn options() -> md::Options {
     md::Options::ENABLE_STRIKETHROUGH
@@ -47,17 +44,23 @@ fn is_ident(s: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
 
-fn symbol<'a>(name: &'static str) -> Vec<Param<'a>> {
-    vec![Param::Symbol(Cow::Borrowed(name))]
+/// The text of a block made of lines.  The last line of a file may have no line ending, which
+/// says nothing about the block: it is a line all the same.
+fn whole_lines(mut text: String) -> String {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
-/// One top-level block of a MarkDown document.
-struct Block<'a> {
-    events: Vec<Event<'a>>,
-    /// Where it is in the source.
-    range: Range<usize>,
-    /// The link definitions and footnotes it refers to; footnotes begin with `^`.
-    uses: Vec<String>,
+/// What an HTML comment says, if that is all some HTML is.
+fn comment(html: &str) -> Option<&str> {
+    let inside = html.trim().strip_prefix("<!--")?.strip_suffix("-->")?;
+    (!inside.contains("-->")).then(|| inside.trim())
+}
+
+fn symbol<'a>(name: &'static str) -> Vec<Param<'a>> {
+    vec![Param::Symbol(Cow::Borrowed(name))]
 }
 
 /// Turns MarkDown into events, a top-level block at a time.
@@ -69,26 +72,21 @@ struct Translator<'a> {
     /// The column alignments of each open table, and the next column.
     tables: Vec<(Vec<md::Alignment>, usize)>,
     out: Vec<Event<'a>>,
-    uses: Vec<String>,
 }
 
 impl<'a> Translator<'a> {
     fn new(src: &'a str) -> Self {
-        Self::over(src, md::Parser::new_ext(src, options()))
-    }
-
-    fn over(src: &'a str, parser: md::Parser<'a>) -> Self {
         Translator {
             src,
-            events: Box::new(parser.into_offset_iter()),
+            events: Box::new(md::Parser::new_ext(src, options()).into_offset_iter()),
             lists: Vec::new(),
             tables: Vec::new(),
             out: Vec::new(),
-            uses: Vec::new(),
         }
     }
 
-    fn next_block(&mut self) -> Option<Block<'a>> {
+    /// The events of the next top-level block.
+    fn next_block(&mut self) -> Option<Vec<Event<'a>>> {
         let (event, range) = self.events.next()?;
         let mut depth = self.translate(event, Span::new(range.start, range.end));
         while depth > 0 {
@@ -97,11 +95,7 @@ impl<'a> Translator<'a> {
             };
             depth += self.translate(event, Span::new(range.start, range.end));
         }
-        Some(Block {
-            events: std::mem::take(&mut self.out),
-            range,
-            uses: std::mem::take(&mut self.uses),
-        })
+        Some(std::mem::take(&mut self.out))
     }
 
     fn start(&mut self, processor: &'static str, params: Vec<Param<'a>>, span: Span) -> i32 {
@@ -142,13 +136,6 @@ impl<'a> Translator<'a> {
         text
     }
 
-    fn refers(&mut self, kind: md::LinkType, id: &str) {
-        use md::LinkType::{Collapsed, Reference, Shortcut};
-        if matches!(kind, Reference | Collapsed | Shortcut) {
-            self.uses.push(id.to_string());
-        }
-    }
-
     /// Translate one event, returning how many more blocks are open after it than before.
     fn translate(&mut self, event: md::Event<'a>, span: Span) -> i32 {
         match event {
@@ -168,18 +155,15 @@ impl<'a> Translator<'a> {
                         _ if is_ident(info) => vec![Param::Symbol(Cow::Owned(info.to_string()))],
                         _ => vec![Param::Str(Cow::Owned(info.to_string()))],
                     };
-                    let mut text = self.text_to_end();
-                    if text.ends_with('\n') {
-                        text.pop();
-                    }
+                    let text = whole_lines(self.text_to_end());
                     self.leaf("LiteralBlock", params, Cow::Owned(text), span)
                 }
                 md::Tag::HtmlBlock => {
-                    let text = self.text_to_end();
-                    self.start("Paragraph", vec![], span);
-                    self.leaf("escape", vec![], Cow::Owned(text.trim_end().to_string()), span);
-                    self.out.push(Event::End);
-                    0
+                    let text = whole_lines(self.text_to_end());
+                    match comment(&text) {
+                        Some(note) => self.leaf("Comment", vec![], Cow::Owned(note.to_string()), span),
+                        None => self.leaf("HtmlBlock", vec![], Cow::Owned(text), span),
+                    }
                 }
                 md::Tag::List(first) => {
                     self.lists.push(first);
@@ -203,25 +187,24 @@ impl<'a> Translator<'a> {
                 md::Tag::Emphasis => self.start("Style", symbol("italic"), span),
                 md::Tag::Strong => self.start("Style", symbol("bold"), span),
                 md::Tag::Strikethrough => self.start("Style", symbol("strikethrough"), span),
-                md::Tag::Link { link_type, dest_url, title, id } => {
-                    self.refers(link_type, &id);
-                    let mut params = vec![Param::Str(cow(dest_url))];
+                md::Tag::Link { link_type, dest_url, title, .. } => {
+                    // `<someone@example.com>` means a link which sends mail.
+                    let address = match link_type {
+                        md::LinkType::Email => Cow::Owned(format!("mailto:{dest_url}")),
+                        _ => cow(dest_url),
+                    };
+                    let mut params = vec![Param::Str(address)];
                     if !title.is_empty() {
                         params.push(Param::Str(cow(title)));
                     }
                     self.start("Link", params, span)
                 }
-                md::Tag::Image { link_type, dest_url, title, id } => {
-                    self.refers(link_type, &id);
-                    let description = self.text_to_end();
+                md::Tag::Image { dest_url, title, .. } => {
                     let mut params = vec![Param::Str(cow(dest_url))];
-                    if !description.is_empty() || !title.is_empty() {
-                        params.push(Param::Str(Cow::Owned(description)));
-                    }
                     if !title.is_empty() {
                         params.push(Param::Str(cow(title)));
                     }
-                    self.leaf("Image", params, Cow::Borrowed(""), span)
+                    self.start("Image", params, span)
                 }
                 md::Tag::Table(alignments) => {
                     self.tables.push((alignments, 0));
@@ -269,9 +252,10 @@ impl<'a> Translator<'a> {
                 0
             }
             md::Event::Code(text) => self.leaf("Literal", vec![], cow(text), span),
-            md::Event::Html(text) | md::Event::InlineHtml(text) => {
-                self.leaf("escape", vec![], cow(text), span)
-            }
+            md::Event::Html(text) | md::Event::InlineHtml(text) => match comment(&text) {
+                Some(note) => self.leaf("Comment", vec![], Cow::Owned(note.to_string()), span),
+                None => self.leaf("Html", vec![], cow(text), span),
+            },
             md::Event::SoftBreak => {
                 self.out.push(Event::Text(Cow::Borrowed("\n")));
                 0
@@ -279,7 +263,6 @@ impl<'a> Translator<'a> {
             md::Event::HardBreak => self.leaf("Break", vec![], Cow::Borrowed(""), span),
             md::Event::Rule => self.leaf("Rule", vec![], Cow::Borrowed(""), span),
             md::Event::FootnoteReference(name) => {
-                self.uses.push(format!("^{name}"));
                 self.leaf("FootnoteRef", vec![Param::Str(cow(name))], Cow::Borrowed(""), span)
             }
             md::Event::TaskListMarker(done) => {
@@ -300,16 +283,6 @@ impl<'a> Translator<'a> {
     }
 }
 
-/// How `write` spells a block which has no record of how it was written.
-fn canonical<'a>(block: &[Event<'a>]) -> String {
-    let mut events = vec![Event::start("Document", vec![], Span::new(0, 0))];
-    events.extend(block.iter().cloned());
-    events.push(Event::End);
-    let (mut text, _) = to_string(events).unwrap_or_default();
-    text.truncate(text.trim_end_matches('\n').len());
-    text
-}
-
 enum State {
     Start,
     Body,
@@ -320,96 +293,18 @@ enum State {
 pub struct Source<'a> {
     src: &'a str,
     blocks: Translator<'a>,
-    /// Where each link definition is written, by its label in lower case.
-    definitions: HashMap<String, Range<usize>>,
-    /// Where each footnote is written, by its name.
-    footnotes: HashMap<String, Range<usize>>,
-    /// How much of the source has been accounted for.
-    cursor: usize,
-    /// Whether any block has been read yet.
-    begun: bool,
     queue: VecDeque<Event<'a>>,
     state: State,
 }
 
 impl<'a> Source<'a> {
     pub fn new(src: &'a str) -> Self {
-        let parser = md::Parser::new_ext(src, options());
-        let definitions = parser
-            .reference_definitions()
-            .iter()
-            .map(|(label, definition)| (label.to_lowercase(), definition.span.clone()))
-            .collect();
-        let mut footnotes = HashMap::new();
-        if src.contains("[^") {
-            for (event, range) in md::Parser::new_ext(src, options()).into_offset_iter() {
-                if let md::Event::Start(md::Tag::FootnoteDefinition(name)) = event {
-                    footnotes.insert(name.to_string(), range);
-                }
-            }
-        }
         Source {
             src,
-            blocks: Translator::over(src, parser),
-            definitions,
-            footnotes,
-            cursor: 0,
-            begun: false,
+            blocks: Translator::new(src),
             queue: VecDeque::new(),
             state: State::Start,
         }
-    }
-
-    /// Queue the next block, with a record of its source if `write` would spell it differently.
-    fn next_block(&mut self) -> bool {
-        let src = self.src;
-        let Some(block) = self.blocks.next_block() else {
-            // Whatever follows the last block: blank lines, definitions, or no line ending.
-            let rest = &src[self.cursor..];
-            if rest != if self.begun { "\n" } else { "" } {
-                let span = Span::new(self.cursor, src.len());
-                self.queue.push_back(Event::start(SOURCE, vec![Param::Str(Cow::Borrowed(rest))], span));
-                self.queue.push_back(Event::End);
-            }
-            return false;
-        };
-        let content = src[block.range.clone()].trim_end();
-        let end = (block.range.start + content.len()).max(self.cursor);
-        // Everything from the end of the block before: what separates them, then the block.
-        let written = &src[self.cursor..end];
-        let span = Span::new(self.cursor, end);
-        self.cursor = end;
-
-        let spelled = canonical(&block.events);
-        let same = match self.begun {
-            true => written.strip_prefix("\n\n") == Some(spelled.as_str()),
-            false => written == spelled,
-        };
-        self.begun = true;
-        if same {
-            self.queue.extend(block.events);
-            return true;
-        }
-        let mut params = vec![Param::Str(Cow::Borrowed(written))];
-        let mut referred: Vec<Range<usize>> = block
-            .uses
-            .iter()
-            .filter_map(|name| match name.strip_prefix('^') {
-                Some(footnote) => self.footnotes.get(footnote),
-                None => self.definitions.get(&name.to_lowercase()),
-            })
-            .cloned()
-            .collect();
-        referred.sort_by_key(|range| range.start);
-        referred.dedup();
-        if !referred.is_empty() {
-            let context: Vec<&str> = referred.into_iter().map(|range| src[range].trim()).collect();
-            params.push(Param::Str(Cow::Owned(context.join("\n\n"))));
-        }
-        self.queue.push_back(Event::start(SOURCE, params, span));
-        self.queue.extend(block.events);
-        self.queue.push_back(Event::End);
-        true
     }
 }
 
@@ -426,55 +321,30 @@ impl<'a> Iterator for Source<'a> {
                     self.state = State::Body;
                     return Some(Event::start("Document", vec![], Span::new(0, self.src.len())));
                 }
-                State::Body => {
-                    if !self.next_block() {
+                State::Body => match self.blocks.next_block() {
+                    Some(events) => self.queue = events.into(),
+                    None => {
                         self.state = State::Done;
-                        self.queue.push_back(Event::End);
+                        return Some(Event::End);
                     }
-                }
+                },
                 State::Done => return None,
             }
         }
     }
 }
 
-/// Whether MarkDown source still reads as the blocks it is recorded with.  `context` is source
-/// from elsewhere in the document which it refers to.
-fn reads_as(source: &str, context: &str, blocks: &[Event]) -> bool {
-    // The context goes first, because where a name is defined twice the first definition is
-    // the one which counts, and the context holds the ones which counted.
-    let whole;
-    let (text, from) = if context.is_empty() {
-        (source, 0)
-    } else {
-        whole = format!("{context}\n\n{source}");
-        (whole.as_str(), context.len() + 2)
-    };
-    let mut translator = Translator::new(text);
-    let mut read = Vec::new();
-    while let Some(block) = translator.next_block() {
-        // The context is there to be referred to, not to be compared.
-        if block.range.start >= from {
-            read.extend(block.events);
-        }
-    }
-    normalized(read) == normalized(blocks.iter().cloned())
-}
+/// The processors whose blocks stand on their own lines, and comments, which may do either.
+const BLOCKS: [&str; 14] = [
+    "Document", "Paragraph", "Heading", "Quote", "Footnote", "List", "Item", "Table", "Row", "Cell",
+    "Rule", "LiteralBlock", "HtmlBlock", "Comment",
+];
 
-/// The definitions and footnotes written in some MarkDown, by name, with their source.
-fn defined(text: &str) -> Vec<(String, &str)> {
-    let parser = md::Parser::new_ext(text, options());
-    let definitions = parser.reference_definitions();
-    let mut found: Vec<(String, &str)> = definitions
-        .iter()
-        .map(|(label, definition)| (label.to_lowercase(), text[definition.span.clone()].trim()))
-        .collect();
-    for (event, range) in parser.into_offset_iter() {
-        if let md::Event::Start(md::Tag::FootnoteDefinition(name)) = event {
-            found.push((format!("^{name}"), text[range].trim()));
-        }
-    }
-    found
+struct PendingItem {
+    first: bool,
+    bullet: String,
+    task: Option<&'static str>,
+    shown: Option<String>,
 }
 
 /// What an open block needs remembered while it is written.
@@ -488,10 +358,23 @@ enum Open {
     Heading,
     /// A block whose lines all begin with something this many bytes long.
     Prefixed(usize),
-    /// A list which is not ordered has one bullet throughout, or MarkDown reads it as several.
-    List { ordered: bool, items: usize, loose: bool, bullet: Option<String> },
-    /// Whether the item holds blocks yet, and how far its contents are indented.
-    Item { blocks: bool, width: usize },
+    /// A list has one mark throughout, or MarkDown reads it as several: a bullet, or what
+    /// follows each number.  `avoid` is the mark of a list this one directly follows, which it
+    /// must differ from or MarkDown reads the two as one.
+    ///
+    /// A list is loose once an item of it holds a paragraph.  `lone` is how far the contents of
+    /// its only item so far are indented, when that item holds one paragraph and nothing else.
+    List {
+        ordered: bool,
+        items: usize,
+        loose: bool,
+        mark: Option<String>,
+        avoid: Option<String>,
+        lone: Option<usize>,
+    },
+    /// How many blocks the item holds, whether the last thing in it was text and not a block,
+    /// and how far its contents are indented.
+    Item { blocks: usize, text_last: bool, width: usize },
     /// Whether this is the heading row, and the alignment of each cell so far.
     Row { head: bool, alignments: Vec<&'static str> },
     Cell,
@@ -521,10 +404,14 @@ struct Writer<'w, W> {
     pending: String,
     /// The last character written.
     last: Option<char>,
-    /// Whether the output ends with recorded source, which says how the document ends.
-    exact_end: bool,
-    /// Whether the current line is finished but its line ending not yet written.  Recorded
-    /// source brings its own.
+    /// The mark of a list which has just ended, and how many blocks were open around it.
+    ended_list: Option<(usize, String)>,
+    /// An item which has started but whose marker is not written yet, because how it is set
+    /// apart from the item before depends on what it turns out to hold.
+    item: Option<PendingItem>,
+    /// How many headings are open.
+    headings: usize,
+    /// Whether the current line is finished but its line ending not yet written.
     owed: bool,
     lost: Vec<String>,
 }
@@ -539,7 +426,6 @@ impl<W: io::Write> Writer<'_, W> {
         self.last = Some('\n');
         self.line_start = true;
         self.newlines += 1;
-        self.exact_end = false;
         Ok(())
     }
 
@@ -568,25 +454,8 @@ impl<W: io::Write> Writer<'_, W> {
                 self.line_start = false;
                 self.newlines = 0;
                 self.fresh = false;
-                self.exact_end = false;
             }
         }
-        Ok(())
-    }
-
-    /// Write recorded source, which is already exactly what belongs in the output.
-    fn exact(&mut self, source: &str, ends_document: bool) -> io::Result<()> {
-        self.owed = false;
-        self.out.write_all(source.as_bytes())?;
-        self.exact_end = ends_document;
-        if source.is_empty() {
-            return Ok(());
-        }
-        let ending = source.len() - source.trim_end_matches('\n').len();
-        self.newlines = if ending == source.len() { self.newlines + ending } else { ending };
-        self.line_start = ending > 0;
-        self.last = source.chars().next_back();
-        self.fresh = false;
         Ok(())
     }
 
@@ -646,6 +515,8 @@ impl<W: io::Write> Writer<'_, W> {
                     !(before.is_some_and(char::is_alphanumeric) && next.is_some_and(char::is_alphanumeric))
                 }
                 '|' => self.cells > 0,
+                // Octothorpes at the end of a heading would be read as closing it.
+                '#' if self.headings > 0 => next.is_none_or(|n| n == '#'),
                 '#' | '>' | '=' => at_start,
                 '-' | '+' => at_start && next.is_none_or(|n| n == ' ' || n == '-'),
                 _ => false,
@@ -665,28 +536,72 @@ impl<W: io::Write> Writer<'_, W> {
         if self.pending.is_empty() {
             return Ok(());
         }
+        self.begin_item(false)?;
         let pending = std::mem::take(&mut self.pending);
+        self.ended_list = None;
+        self.in_text();
         self.text(&pending)
+    }
+
+    /// Note that what is being written, if it is directly in a list item, is part of its text.
+    fn in_text(&mut self) {
+        if let Some(Open::Item { text_last, .. }) = self.open.last_mut() {
+            *text_last = true;
+        }
     }
 
     fn inline_parent(&self) -> bool {
         matches!(self.open.last(), Some(Open::Plain | Open::Heading | Open::Cell | Open::Close(_)))
-            || matches!(self.open.last(), Some(Open::Item { blocks: false, .. }) if !self.fresh)
+            || matches!(self.open.last(), Some(Open::Item { blocks: 0, .. }) if !self.fresh)
     }
 
     /// Note that the enclosing list item holds a block, and separate this one from the last.
     fn block(&mut self) -> io::Result<()> {
+        let loose = match self.open.iter().rev().nth(1) {
+            Some(Open::List { loose, .. }) => *loose,
+            _ => true,
+        };
         let mut tight = false;
-        if let Some(Open::Item { blocks, .. }) = self.open.last_mut() {
-            // A list straight after an item's text belongs to that text.
-            tight = !*blocks && !self.fresh;
-            *blocks = true;
+        if let Some(Open::Item { blocks, text_last, .. }) = self.open.last_mut() {
+            // In an item of a list which is not loose nothing is set apart by a blank line,
+            // and nor is a block straight after an item's text.
+            tight = std::mem::take(text_last) || !loose;
+            *blocks += 1;
         }
         if tight {
             self.end_line()
         } else {
             self.gap()
         }
+    }
+
+    /// Write the marker of an item which has started, now that what it begins with is known.
+    fn begin_item(&mut self, with_paragraph: bool) -> io::Result<()> {
+        let Some(item) = self.item.take() else {
+            return Ok(());
+        };
+        let mut loose = false;
+        if let Some(Open::List { loose: list_loose, .. }) = self.open.iter_mut().rev().nth(1) {
+            *list_loose |= with_paragraph;
+            loose = *list_loose;
+        }
+        if !item.first {
+            self.end_line()?;
+            if loose {
+                self.gap()?;
+            }
+        }
+        self.raw(&item.bullet)?;
+        self.prefix.push_str(&" ".repeat(item.bullet.len()));
+        self.fresh = true;
+        if let Some(task) = item.task {
+            self.raw(task)?;
+            self.fresh = true;
+        }
+        if let Some(shown) = item.shown {
+            self.text(&shown)?;
+        }
+        Ok(())
     }
 
     fn event(&mut self, event: Event<'_>) -> io::Result<()> {
@@ -704,7 +619,18 @@ impl<W: io::Write> Writer<'_, W> {
     }
 
     fn start(&mut self, tag: Tag<'_>) -> io::Result<()> {
+        self.begin_item(tag.processor == "Paragraph")?;
+        // An exclamation mark straight before a link would make it an image.
+        if tag.processor == "Link" && self.pending.ends_with('!') {
+            self.pending.pop();
+            self.flush()?;
+            self.raw("\\!")?;
+        }
         self.flush()?;
+        let ended_list = self.ended_list.take();
+        if !BLOCKS.contains(&tag.processor.as_ref()) {
+            self.in_text();
+        }
         let first = match tag.params.first() {
             Some(Param::Symbol(symbol)) => symbol.as_ref(),
             _ => "",
@@ -718,7 +644,7 @@ impl<W: io::Write> Writer<'_, W> {
             })
             .collect();
         let open = match tag.processor.as_ref() {
-            "Document" | SOURCE | "Table" => {
+            "Document" | "Table" => {
                 if tag.processor == "Table" {
                     self.block()?;
                 }
@@ -742,10 +668,16 @@ impl<W: io::Write> Writer<'_, W> {
                 };
                 self.raw(&format!("{} ", "#".repeat(level)))?;
                 self.one_line += 1;
+                self.headings += 1;
                 Open::Heading
             }
             "Quote" => {
                 self.block()?;
+                // Part way along a line, as straight after a list marker, the first line's
+                // mark has to be written here.
+                if !self.line_start && !self.owed {
+                    self.raw("> ")?;
+                }
                 self.prefix.push_str("> ");
                 Open::Prefixed(2)
             }
@@ -770,51 +702,58 @@ impl<W: io::Write> Writer<'_, W> {
                     ordered: first == "ordered",
                     items: 0,
                     loose: false,
-                    bullet: None,
+                    mark: None,
+                    avoid: ended_list.filter(|(depth, _)| *depth == self.open.len()).map(|(_, mark)| mark),
+                    lone: None,
                 }
             }
             "Item" => {
                 let marker = strings.first().copied().unwrap_or("-");
                 let mut bullet = "- ".to_string();
                 let mut shown = None;
-                if let Some(Open::List { ordered, items, loose, bullet: chosen }) = self.open.last_mut() {
+                let mut first = true;
+                if let Some(Open::List { ordered, items, mark, avoid, lone, .. }) = self.open.last_mut() {
                     *items += 1;
-                    let first = *items == 1;
-                    let (ordered, loose) = (*ordered, *loose);
+                    first = *items == 1;
+                    *lone = None;
+                    let ordered = *ordered;
+                    // The first item decides the list's mark.
+                    let mark = mark.get_or_insert_with(|| {
+                        let wanted = match marker {
+                            _ if ordered => ".",
+                            "*" | "+" => marker,
+                            _ => "-",
+                        };
+                        match (avoid.as_deref() == Some(wanted), wanted) {
+                            (false, _) => wanted,
+                            (true, ".") => ")",
+                            (true, "-") => "*",
+                            (true, _) => "-",
+                        }
+                        .to_string()
+                    });
                     if ordered {
-                        bullet = format!("{}. ", marker.parse::<u64>().unwrap_or(1));
+                        bullet = format!("{}{mark} ", marker.parse::<u64>().unwrap_or(1));
                     } else {
-                        // The first item decides the bullet.  A marker which is not that bullet
-                        // is kept as the start of its item's text.
-                        let chosen = chosen.get_or_insert_with(|| match marker {
-                            "*" | "+" => marker.to_string(),
-                            _ => "-".to_string(),
-                        });
-                        bullet = format!("{chosen} ");
-                        if marker != chosen {
+                        bullet = format!("{mark} ");
+                        // A marker which is not the list's bullet, or one of the other bullets
+                        // standing in for it, is kept as the start of its item's text.
+                        if !matches!(marker, "-" | "*" | "+") {
                             shown = Some(format!("{marker}) "));
                         }
                     }
-                    if !first {
-                        self.end_line()?;
-                        if loose {
-                            self.gap()?;
-                        }
-                    }
                 }
-                self.raw(&bullet)?;
-                self.prefix.push_str(&" ".repeat(bullet.len()));
-                self.fresh = true;
-                if let Some(Param::Symbol(task)) = tag.params.get(1) {
-                    self.raw(if task == "done" { "[x] " } else { "[ ] " })?;
-                    self.fresh = true;
-                }
-                if let Some(shown) = shown {
-                    self.text(&shown)?;
-                }
+                let task = match tag.params.get(1) {
+                    Some(Param::Symbol(task)) if task == "done" => Some("[x] "),
+                    Some(Param::Symbol(_)) => Some("[ ] "),
+                    _ => None,
+                };
+                let width = bullet.len();
+                self.item = Some(PendingItem { first, bullet, task, shown });
                 Open::Item {
-                    blocks: false,
-                    width: bullet.len(),
+                    blocks: 0,
+                    text_last: false,
+                    width,
                 }
             }
             "Row" => {
@@ -857,11 +796,7 @@ impl<W: io::Write> Writer<'_, W> {
             "Image" => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("![")?;
-                self.one_line += 1;
-                self.text(strings.get(1).copied().unwrap_or(""))?;
-                self.one_line -= 1;
-                self.raw(&format!("]({})", link_target(address, strings.get(2).copied())))?;
-                Open::Plain
+                Open::Close(Cow::Owned(format!("]({})", link_target(address, strings.get(1).copied()))))
             }
             "Break" => {
                 self.raw("\\\n")?;
@@ -872,7 +807,7 @@ impl<W: io::Write> Writer<'_, W> {
                 self.raw("---")?;
                 Open::Line
             }
-            "Literal" | "LiteralBlock" | "Comment" | "escape" => {
+            "Literal" | "LiteralBlock" | "Comment" | "escape" | "Html" | "HtmlBlock" => {
                 let inline = self.inline_parent();
                 Open::Raw {
                     tag: Tag {
@@ -896,11 +831,13 @@ impl<W: io::Write> Writer<'_, W> {
     }
 
     fn end(&mut self) -> io::Result<()> {
+        self.begin_item(false)?;
         self.flush()?;
         match self.open.pop() {
             Some(Open::Line) => self.end_line(),
             Some(Open::Heading) => {
                 self.one_line -= 1;
+                self.headings -= 1;
                 self.end_line()
             }
             Some(Open::Prefixed(width)) => {
@@ -908,9 +845,12 @@ impl<W: io::Write> Writer<'_, W> {
                 self.fresh = false;
                 self.end_line()
             }
-            Some(Open::Item { width, .. }) => {
+            Some(Open::Item { width, blocks, .. }) => {
                 self.prefix.truncate(self.prefix.len() - width);
                 self.fresh = false;
+                if let Some(Open::List { loose: true, items: 1, lone, .. }) = self.open.last_mut() {
+                    *lone = (blocks == 1).then_some(width);
+                }
                 self.end_line()
             }
             Some(Open::Row { head, alignments }) => {
@@ -931,7 +871,21 @@ impl<W: io::Write> Writer<'_, W> {
             }
             Some(Open::Close(close)) => self.raw(&close),
             Some(Open::Raw { tag, text, inline }) => self.raw_block(&tag, &text, inline),
-            Some(Open::Group | Open::Plain | Open::List { .. }) | None => Ok(()),
+            Some(Open::List { mark, lone, .. }) => {
+                // A list is loose when something in it is set apart by a blank line.  One item
+                // holding one paragraph has nothing to set apart, so a definition which defines
+                // nothing is: the one way MarkDown has to say this.
+                if let Some(width) = lone {
+                    self.prefix.push_str(&" ".repeat(width));
+                    self.gap()?;
+                    self.raw("[//]: #")?;
+                    self.prefix.truncate(self.prefix.len() - width);
+                    self.end_line()?;
+                }
+                self.ended_list = mark.map(|mark| (self.open.len(), mark));
+                Ok(())
+            }
+            Some(Open::Group | Open::Plain) | None => Ok(()),
         }
     }
 
@@ -948,8 +902,10 @@ impl<W: io::Write> Writer<'_, W> {
         match tag.processor.as_ref() {
             "Literal" => {
                 let ticks = "`".repeat(longest_run(text) + 1);
-                let pad = text.starts_with('`') || text.ends_with('`') || text.trim().is_empty();
-                let pad = if pad && !text.is_empty() { " " } else { "" };
+                // A space at each end is taken off when read, unless there is nothing but spaces.
+                let spaced = text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
+                let pad = text.starts_with('`') || text.ends_with('`') || spaced;
+                let pad = if pad { " " } else { "" };
                 self.raw(&format!("{ticks}{pad}{text}{pad}{ticks}"))
             }
             "LiteralBlock" => {
@@ -960,8 +916,8 @@ impl<W: io::Write> Writer<'_, W> {
                     _ => "",
                 };
                 self.raw(&format!("{fence}{info}\n"))?;
-                if !text.is_empty() {
-                    self.raw(text)?;
+                self.raw(text)?;
+                if !text.is_empty() && !text.ends_with('\n') {
                     self.raw("\n")?;
                 }
                 self.raw(&fence)?;
@@ -971,16 +927,19 @@ impl<W: io::Write> Writer<'_, W> {
                 if !inline {
                     self.block()?;
                 }
-                let mut text = text.to_string();
-                while text.contains("--") {
-                    text = text.replace("--", "- -");
-                }
-                self.raw(&format!("<!-- {} -->", text.trim()))?;
+                // Only the end of a comment cannot appear within one.
+                let text = text.trim().replace("-->", "-- >");
+                self.raw(&format!("<!-- {text} -->"))?;
                 if inline {
                     Ok(())
                 } else {
                     self.end_line()
                 }
+            }
+            "HtmlBlock" => {
+                self.block()?;
+                self.raw(text)?;
+                self.end_line()
             }
             _ => self.raw(text),
         }
@@ -998,17 +957,46 @@ fn owned(param: &Param) -> Param<'static> {
 
 /// An address, and perhaps a title, as they appear between the parentheses of a link.
 fn link_target(address: &str, title: Option<&str>) -> String {
-    let mut out = String::with_capacity(address.len());
+    let mut depth = 0i32;
+    let mut balanced = true;
     for c in address.chars() {
         match c {
-            ' ' => out.push_str("%20"),
-            '(' => out.push_str("%28"),
-            ')' => out.push_str("%29"),
-            '<' => out.push_str("%3C"),
-            '>' => out.push_str("%3E"),
-            '\n' | '\r' => {}
-            c => out.push(c),
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
         }
+        balanced &= depth >= 0;
+    }
+    let plain = !address.is_empty()
+        && balanced
+        && depth == 0
+        && !address.starts_with('<')
+        && !address.chars().any(|c| c.is_whitespace() || c.is_control());
+    let mut out = String::with_capacity(address.len() + 2);
+    if !plain {
+        out.push('<');
+    }
+    let chars: Vec<char> = address.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let escape = match c {
+            // A backslash before punctuation would be read as escaping it.
+            '\\' => chars.get(i + 1).is_none_or(|n| n.is_ascii_punctuation()),
+            '<' | '>' => !plain,
+            // An ampersand which begins something read as a character's name.
+            '&' => {
+                let name = chars[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '#').count();
+                name > 0 && chars.get(i + 1 + name) == Some(&';')
+            }
+            '\n' | '\r' => continue,
+            _ => false,
+        };
+        if escape {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    if !plain {
+        out.push('>');
     }
     if let Some(title) = title {
         out.push_str(&format!(" \"{}\"", title.replace('\\', "\\\\").replace('"', "\\\"")));
@@ -1034,98 +1022,23 @@ pub fn write<'a, W: io::Write>(
         cells: 0,
         pending: String::new(),
         last: None,
-        exact_end: false,
+        ended_list: None,
+        item: None,
+        headings: 0,
         owed: false,
         lost: Vec::new(),
     };
-    // Recorded source which was used, where it refers to something defined elsewhere.
-    let mut used: Vec<(String, String)> = Vec::new();
-
-    let mut events = events.into_iter();
-    while let Some(event) = events.next() {
-        match event {
-            // Blocks recorded with their source, at the top level: use the source if it still
-            // reads as these blocks, and write the blocks themselves if it does not.
-            Event::Start(tag) if tag.processor == SOURCE && balance.depth() == 1 => {
-                balance.start()?;
-                let mut blocks = Vec::new();
-                let mut depth = 1usize;
-                while depth > 0 {
-                    let Some(event) = events.next() else {
-                        break;
-                    };
-                    match event {
-                        Event::Start(_) => depth += 1,
-                        Event::End => depth -= 1,
-                        Event::Text(_) => {}
-                    }
-                    if depth > 0 {
-                        blocks.push(event);
-                    }
-                }
-                if depth > 0 {
-                    break;
-                }
-                balance.end()?;
-                let (source, context) = match tag.params.as_slice() {
-                    [Param::Str(source)] => (Some(source.as_ref()), ""),
-                    [Param::Str(source), Param::Str(context)] => (Some(source.as_ref()), context.as_ref()),
-                    _ => (None, ""),
-                };
-                match source.filter(|source| reads_as(source, context, &blocks)) {
-                    Some(source) => {
-                        // Source with no blocks is what follows the last block.
-                        writer.exact(source, blocks.is_empty())?;
-                        if !context.is_empty() || source.contains("]:") {
-                            used.push((source.to_string(), context.to_string()));
-                        }
-                    }
-                    None => {
-                        for event in blocks {
-                            writer.event(event)?;
-                        }
-                    }
-                }
-            }
-            Event::Start(_) => {
-                balance.start()?;
-                writer.event(event)?;
-            }
-            Event::Text(_) => {
-                balance.text()?;
-                writer.event(event)?;
-            }
-            Event::End => {
-                balance.end()?;
-                writer.event(event)?;
-            }
+    for event in events {
+        match &event {
+            Event::Start(_) => balance.start()?,
+            Event::Text(_) => balance.text()?,
+            Event::End => balance.end()?,
         }
+        writer.event(event)?;
     }
     balance.finish()?;
-
-    // Source which was used may refer to a definition written beside a block which has since
-    // changed, and so was not written.  Anything left undefined is defined at the end.
-    let written: Vec<String> = used
-        .iter()
-        .flat_map(|(source, _)| defined(source))
-        .map(|(name, _)| name)
-        .collect();
-    let mut missing: Vec<(String, &str)> = Vec::new();
-    for (_, context) in &used {
-        for (name, text) in defined(context) {
-            if !written.contains(&name) && !missing.iter().any(|(n, _)| *n == name) {
-                missing.push((name, text));
-            }
-        }
-    }
-    for (_, text) in missing {
-        writer.gap()?;
-        writer.raw(text)?;
-    }
-    if !writer.exact_end {
-        writer.end_line()?;
-        writer.settle()?;
-    }
+    writer.end_line()?;
+    writer.settle()?;
     Ok(writer.lost)
 }
 

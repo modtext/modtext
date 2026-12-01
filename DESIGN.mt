@@ -40,12 +40,11 @@ like any other.  The shorthand printer is the parser run backwards from the same
 table: it uses shorthand for a block only where reading it back gives exactly
 that block.
 
-The same idea makes reading MarkDown lossless.  Where a block's MarkDown is not
-what the MarkDown sink would write for it, the block is kept together with the
-source it was read from, and the sink uses that source only for as long as it
-still reads as that block.  The phases may be used
-independently or in concert, and are what provide the modular/extensible power
-behind the %Text modular text modification system.
+MarkDown is read into the same blocks as %Text, by processors which belong to
+%Text and know nothing of MarkDown.  So no sink needs to know where a document
+came from: HTML is made from a MarkDown file by the same renderer, from the same
+blocks, as from any other document.  The reading is held to another MarkDown
+reader's account of each file, and the HTML to what that reader's HTML shows.
 
 ## Modules
 
@@ -66,6 +65,15 @@ There is one definition of a document's structure: the flatbuffer schema in
 `schema/flatbuffers/storage.fbs`.  The builder writes it from events, interning
 processor names and symbols into the document's tables, and the reader walks it
 in place.  What is stored is the document after the rewrite pass.
+
+## What a document may hold, and what is made from it
+
+A document may hold anything it has a block for: any address in a link, HTML to
+be written as it is.  Whether to act on it belongs to the sink which would be
+acting.  The HTML renderer writes HTML blocks as HTML, since that is what they
+are, but it only writes an address as something to follow or load when the
+address is of a kind known to be harmless.  Otherwise the link's text is written
+with the address beside it to be read.
 
 ## Problems
 

@@ -55,6 +55,18 @@ pub enum Handling {
         open: Cow<'static, str>,
         close: Cow<'static, str>,
     },
+    /// Write `open`, then only the text of the body, then `close`: for a body which is shown
+    /// somewhere markup cannot go, such as an attribute.
+    TextOnly {
+        open: Cow<'static, str>,
+        close: Cow<'static, str>,
+    },
+    /// Write `open`, then the text of the body exactly as it is, then `close`: for a body which
+    /// is already HTML.
+    Raw {
+        open: Cow<'static, str>,
+        close: Cow<'static, str>,
+    },
     /// Drop the block and everything in it.
     Skip,
 }
@@ -83,6 +95,10 @@ pub fn render<'a, W: io::Write>(
     // Each open block and what to write when it closes.
     let mut open: Vec<(Tag<'a>, Cow<'static, str>)> = Vec::new();
     let mut skipping = 0usize;
+    // How many blocks were open when one asked for its body as text only.
+    let mut text_only: Option<usize> = None;
+    // The same, for one which asked for its body to be written as it is.
+    let mut raw: Option<usize> = None;
     let mut balance = Balance::default();
 
     for event in events {
@@ -100,6 +116,7 @@ pub fn render<'a, W: io::Write>(
             continue;
         }
         match event {
+            Event::Start(tag) if text_only.is_some() => open.push((tag, Cow::Borrowed(""))),
             Event::Start(tag) => {
                 let Some(processor) = language.get(&tag.processor) else {
                     return error(&tag, "is not a known processor");
@@ -115,12 +132,28 @@ pub fn render<'a, W: io::Write>(
                         out.write_all(opening.as_bytes())?;
                         open.push((tag, close));
                     }
+                    Ok(Handling::TextOnly { open: opening, close }) => {
+                        out.write_all(opening.as_bytes())?;
+                        open.push((tag, close));
+                        text_only = Some(open.len());
+                    }
+                    Ok(Handling::Raw { open: opening, close }) => {
+                        out.write_all(opening.as_bytes())?;
+                        open.push((tag, close));
+                        text_only = Some(open.len());
+                        raw = Some(open.len());
+                    }
                     Ok(Handling::Skip) => skipping = 1,
                     Err(message) => return error(&tag, message),
                 }
             }
+            Event::Text(text) if raw.is_some() => out.write_all(text.as_bytes())?,
             Event::Text(text) => out.write_all(escape(&text).as_bytes())?,
             Event::End => {
+                if text_only == Some(open.len()) {
+                    text_only = None;
+                    raw = None;
+                }
                 let (_, close) = open.pop().ok_or(StreamError::UnmatchedEnd)?;
                 out.write_all(close.as_bytes())?;
             }

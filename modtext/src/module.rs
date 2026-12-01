@@ -47,8 +47,6 @@ pub enum ParamKind {
     Str,
     /// A symbol or a string, naming something.
     Name,
-    /// A string holding an address which cannot run code where the document is shown.
-    Url,
 }
 
 impl ParamKind {
@@ -58,7 +56,6 @@ impl ParamKind {
             (ParamKind::Int { min, max }, Param::Int(i)) => (min..=max).contains(&i),
             (ParamKind::Str, Param::Str(_)) => true,
             (ParamKind::Name, Param::Symbol(_) | Param::Str(_)) => true,
-            (ParamKind::Url, Param::Str(url)) => is_safe_url(url),
             _ => false,
         }
     }
@@ -69,25 +66,7 @@ impl ParamKind {
             ParamKind::Int { min, max } => format!("a whole number from {min} to {max}"),
             ParamKind::Str => "a string".to_string(),
             ParamKind::Name => "a name".to_string(),
-            ParamKind::Url => "an address in a string, which may not be javascript, vbscript or data".to_string(),
         }
-    }
-}
-
-/// Whether following an address could run code where the document is shown.  Anything else is
-/// the reader's to follow or not: a document may link to things only some readers understand.
-fn is_safe_url(url: &str) -> bool {
-    // Browsers ignore these characters wherever they appear in a scheme.
-    let cleaned: String = url
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
-    let cleaned = cleaned.trim_start_matches(|c: char| c.is_ascii_control() || c == ' ');
-    match cleaned.split_once(':') {
-        Some((scheme, _)) => {
-            !matches!(scheme.to_ascii_lowercase().as_str(), "javascript" | "vbscript" | "data")
-        }
-        None => true,
     }
 }
 

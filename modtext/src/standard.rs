@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 /// Every standard module.  Add your own to these to extend the language.
 pub fn modules() -> Vec<Module> {
-    vec![document(), styles(), literals(), lists(), tables(), footnotes(), markdown()]
+    vec![document(), styles(), literals(), lists(), tables(), footnotes(), html()]
 }
 
 fn wrap(
@@ -15,6 +15,39 @@ fn wrap(
     close: &'static str,
 ) -> impl Fn(&Tag, &Context) -> Result<Handling, String> + Send + Sync {
     move |_, _| Ok(Handling::wrap(open, close))
+}
+
+/// Whether an address may be written into a page as something the reader's browser will follow
+/// or load.  A document may hold any address; this is about what HTML is made from it.  Only
+/// addresses known to be harmless pass: anything else could run code in the reader's browser,
+/// or hand the address to whatever program on their machine claims it.
+fn may_follow(address: &str, image: bool) -> bool {
+    // Browsers ignore these characters wherever they appear in a scheme.
+    let cleaned: String = address
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let cleaned = cleaned.trim_start_matches(|c: char| c.is_ascii_control() || c == ' ');
+    let scheme_end = cleaned.find(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    match scheme_end {
+        // A relative address has no scheme.
+        Some(end) if cleaned[end..].starts_with(':') && end > 0 => {
+            let scheme = cleaned[..end].to_ascii_lowercase();
+            match scheme.as_str() {
+                "http" | "https" => true,
+                "mailto" => !image,
+                "data" => image && cleaned[end + 1..].to_ascii_lowercase().starts_with("image/"),
+                _ => false,
+            }
+        }
+        _ => true,
+    }
+}
+
+/// What is written in place of a link or image whose address may not be followed: its contents,
+/// with the address there to be read.
+fn unfollowed(address: &str) -> Handling {
+    Handling::wrap(format!("<span class=\"unfollowed\" title=\"{}\">", escape(address)), "</span>")
 }
 
 fn mismatch<T>() -> Result<T, String> {
@@ -51,36 +84,33 @@ pub fn document() -> Module {
         .with(Processor::block("Rule").html(wrap("<hr>\n", "")))
         .with(Processor::inline("Break").html(wrap("<br>\n", "")))
         .with(
+            // The body describes the image, for when it cannot be seen.
             Processor::inline("Image")
-                .params([ParamKind::Url])
-                .optional_params([ParamKind::Str, ParamKind::Str])
-                .html(|tag, _| match tag.params.as_slice() {
-                    [Param::Str(address), Param::Str(description), Param::Str(title)] => {
-                        Ok(Handling::wrap(
-                            format!(
-                                "<img src=\"{}\" alt=\"{}\" title=\"{}\">",
-                                escape(address),
-                                escape(description),
-                                escape(title)
-                            ),
-                            "",
-                        ))
-                    }
-                    [Param::Str(address)] => {
-                        Ok(Handling::wrap(format!("<img src=\"{}\" alt=\"\">", escape(address)), ""))
-                    }
-                    [Param::Str(address), Param::Str(description)] => Ok(Handling::wrap(
-                        format!("<img src=\"{}\" alt=\"{}\">", escape(address), escape(description)),
-                        "",
-                    )),
-                    _ => mismatch(),
+                .params([ParamKind::Str])
+                .optional_params([ParamKind::Str])
+                .html(|tag, _| {
+                    let open = match tag.params.as_slice() {
+                        [Param::Str(address), ..] if !may_follow(address, true) => {
+                            return Ok(unfollowed(address));
+                        }
+                        [Param::Str(address)] => format!("<img src=\"{}\" alt=\"", escape(address)),
+                        [Param::Str(address), Param::Str(title)] => {
+                            format!("<img src=\"{}\" title=\"{}\" alt=\"", escape(address), escape(title))
+                        }
+                        _ => return mismatch(),
+                    };
+                    Ok(Handling::TextOnly {
+                        open: open.into(),
+                        close: "\">".into(),
+                    })
                 }),
         )
         .with(
             Processor::inline("Link")
-                .params([ParamKind::Url])
+                .params([ParamKind::Str])
                 .optional_params([ParamKind::Str])
                 .html(|tag, _| match tag.params.as_slice() {
+                    [Param::Str(url), ..] if !may_follow(url, false) => Ok(unfollowed(url)),
                     [Param::Str(url)] => {
                         Ok(Handling::wrap(format!("<a href=\"{}\">", escape(url)), "</a>"))
                     }
@@ -166,9 +196,9 @@ pub fn literals() -> Module {
 /// The marker which asks for an item's number to be generated.
 pub const NUMBER_MARKER: &str = "#";
 
-/// The symbol generator for lists.  Every `#` marker is replaced by the item's position, and a
-/// list whose markers then count up one at a time is marked as ordered.  A list which already
-/// says what it is, is left alone.
+/// The symbol generator for lists.  Every `#` marker is replaced by the item's position.  A
+/// list whose markers then count up one at a time is marked as ordered, and one whose markers
+/// are all the same symbol as unordered.  A list which already says what it is, is left alone.
 fn generate_markers<'a>(mut block: Vec<Event<'a>>) -> Vec<Event<'a>> {
     if !matches!(block.first(), Some(Event::Start(list)) if list.params.is_empty()) {
         return block;
@@ -176,6 +206,8 @@ fn generate_markers<'a>(mut block: Vec<Event<'a>>) -> Vec<Event<'a>> {
     let mut depth = 0usize;
     let mut numbers = Vec::new();
     let mut counting = true;
+    // The marker every item has had so far, while they have all had the same one.
+    let mut bullet: Option<Option<String>> = None;
     for event in &mut block {
         match event {
             Event::Start(item) => {
@@ -188,42 +220,56 @@ fn generate_markers<'a>(mut block: Vec<Event<'a>>) -> Vec<Event<'a>> {
                     if marker == NUMBER_MARKER {
                         *marker = Cow::Owned(position.to_string());
                     }
+                    let same = bullet.get_or_insert_with(|| Some(marker.to_string()));
+                    if same.as_deref() != Some(marker.as_ref()) {
+                        *same = None;
+                    }
                     let number = marker.parse::<i64>().ok();
                     counting &= number.is_some_and(|n| numbers.last().is_none_or(|l| n == l + 1));
                     numbers.push(number.unwrap_or(0));
                 } else {
                     counting = false;
+                    bullet = Some(None);
                 }
             }
             Event::End => depth -= 1,
             Event::Text(_) => {}
         }
     }
-    if counting && !numbers.is_empty() {
-        if let Some(Event::Start(list)) = block.first_mut() {
-            list.params.push(Param::Symbol(Cow::Borrowed("ordered")));
-        }
+    let symbols = |marker: &String| !marker.is_empty() && marker.chars().all(|c| !c.is_alphanumeric());
+    let kind = if counting && !numbers.is_empty() {
+        Some("ordered")
+    } else if bullet.flatten().as_ref().is_some_and(symbols) {
+        Some("unordered")
+    } else {
+        None
+    };
+    if let (Some(kind), Some(Event::Start(list))) = (kind, block.first_mut()) {
+        list.params.push(Param::Symbol(Cow::Borrowed(kind)));
     }
     block
 }
 
 /// Lists, in their single representation: every item states its own marker.
 pub fn lists() -> Module {
-    fn ordered(tag: &Tag) -> bool {
-        matches!(tag.params.as_slice(), [Param::Symbol(kind)] if kind == "ordered")
+    fn kind<'t>(tag: &'t Tag) -> &'t str {
+        match tag.params.as_slice() {
+            [Param::Symbol(kind)] => kind,
+            _ => "",
+        }
     }
     Module::new("lists")
         .with(
             Processor::block("List")
                 .body(Body::Blocks)
-                .optional_params([ParamKind::OneOf(&["ordered"])])
+                .optional_params([ParamKind::OneOf(&["ordered", "unordered"])])
                 .sugar(Sugar::List { item: "Item" })
                 .rewrite(generate_markers)
                 .html(|tag, _| {
-                    Ok(if ordered(tag) {
-                        Handling::wrap("<ol>\n", "</ol>\n")
-                    } else {
-                        Handling::wrap("<ul class=\"list\">\n", "</ul>\n")
+                    Ok(match kind(tag) {
+                        "ordered" => Handling::wrap("<ol>\n", "</ol>\n"),
+                        "unordered" => Handling::wrap("<ul>\n", "</ul>\n"),
+                        _ => Handling::wrap("<ul class=\"list\">\n", "</ul>\n"),
                     })
                 }),
         )
@@ -242,11 +288,13 @@ pub fn lists() -> Module {
                         let open = format!("<li><input type=\"checkbox\" disabled{checked}> ");
                         return Ok(Handling::wrap(open, "</li>\n"));
                     }
-                    // An ordered list numbers its own items; otherwise the marker is shown.
-                    let number = marker.parse::<i64>().ok().filter(|_| context.parent.is_some_and(ordered));
-                    let open = match number {
-                        Some(number) => format!("<li value=\"{number}\">"),
-                        None => format!("<li><span class=\"marker\">{})</span> ", escape(marker)),
+                    // An ordered list numbers its own items and an unordered one has bullets;
+                    // otherwise the marker is shown.
+                    let list = context.parent.map_or("", kind);
+                    let open = match (list, marker.parse::<i64>()) {
+                        ("ordered", Ok(number)) => format!("<li value=\"{number}\">"),
+                        ("unordered", _) => "<li>".to_string(),
+                        _ => format!("<li><span class=\"marker\">{})</span> ", escape(marker)),
                     };
                     Ok(Handling::wrap(open, "</li>\n"))
                 }),
@@ -313,17 +361,19 @@ pub fn footnotes() -> Module {
         )
 }
 
-/// How blocks were written in MarkDown.  `%MarkDown["source"]{blocks}` says that these blocks
-/// were read from exactly that MarkDown, including whatever separated them from the block
-/// before.  It changes nothing about the blocks; it lets them be written back as MarkDown
-/// exactly as they were, for as long as that source still reads as these blocks.  An optional
-/// second parameter holds the definitions elsewhere in the file which the source refers to.
-pub fn markdown() -> Module {
-    Module::new("markdown").with(
-        Processor::block("MarkDown")
-            .body(Body::Blocks)
-            .params([ParamKind::Str])
-            .optional_params([ParamKind::Str])
-            .html(wrap("", "")),
-    )
+/// HTML which is part of the document as it stands: wherever HTML is what is being written, it
+/// is written as it is, and it is not shown to the reader as text.  For text to be passed
+/// through to some later stage untouched and marked as such, there is `escape`.
+pub fn html() -> Module {
+    let raw = |close: &'static str| {
+        move |_: &Tag, _: &Context| {
+            Ok(Handling::Raw {
+                open: "".into(),
+                close: close.into(),
+            })
+        }
+    };
+    Module::new("html")
+        .with(Processor::inline("Html").body(Body::Raw).html(raw("")))
+        .with(Processor::block("HtmlBlock").body(Body::Raw).html(raw("")))
 }

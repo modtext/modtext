@@ -92,9 +92,8 @@ impl<'a> Parser<'a> {
                 self.diagnostics
                     .report(Some(line_span), "this literal block is never closed");
             }
+            // The text of a literal block is its lines, each with its line ending.
             let content = &src[next.min(content_end)..content_end];
-            let content = content.strip_suffix('\n').unwrap_or(content);
-            let content = content.strip_suffix('\r').unwrap_or(content);
             let info = info.trim();
             let params = match info {
                 "" => vec![],

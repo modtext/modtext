@@ -57,8 +57,9 @@ numbers, and the list of styles uses the style symbols themselves.
 
 If you would rather not count, use an octothorpe as the marker and each item is
 given its number for you.  A list whose numbers count up one at a time, however
-they got there, is an ordered list; any other list shows its markers exactly as
-you wrote them.
+they got there, is an ordered list.  A list whose markers are all the same
+symbol is an unordered list, and is shown with bullets.  Any other list shows
+its markers exactly as you wrote them.
 
 ## Blockquote
 
@@ -82,7 +83,8 @@ how you want to work.
 
 Text between a pair of backticks is literal: nothing inside it is markup.  A
 line of three backticks opens a literal block, which runs to the next such line.
-Either form may name a processor to hand the text to.
+Either form may name a processor to hand the text to.  The text of a literal
+block is its lines, each with its line ending.
 
 `Monospace literal default processor`
 
@@ -160,7 +162,8 @@ or the end of the list.  A list ends where a paragraph would.
 
 A marker which is a single octothorpe is replaced by the item's position in the
 list, counting from one.  A list whose markers are then whole numbers each one
-greater than the last is ordered.
+greater than the last is ordered.  Otherwise, a list whose markers are all the
+same and made only of symbols is unordered.
 
 ## Text
 
@@ -189,28 +192,22 @@ modtext format notes.md
 modtext markdown README.mt
 ```
 
-Nothing is lost in reading MarkDown.  What it says becomes blocks: headings,
-lists, tables, footnotes, tasks, links with their titles, and so on.  How it was
-spelled is kept too, wherever that is not how %Text would have spelled it: the
-block is wrapped in a `MarkDown` block which holds the source it was read from.
+Everything MarkDown says is read: headings, lists, tables, footnotes, tasks,
+links and images with their titles, and the HTML it carries.  It is read into
+the same blocks %Text is, and nothing about the result records that it was once
+MarkDown.  This is checked against another reader of MarkDown, over every
+MarkDown file there is to hand.
 
-```
-%MarkDown["Title
-====="]{
-    %Heading[1]{Title}
-}
-```
-
-Writing MarkDown uses that source for as long as it still reads as the blocks it
-is kept with.  So a MarkDown file which is read and written again comes back
-exactly as it was, and one which has been changed in between is written from
-what it now says.
+How MarkDown was spelled is not kept where two spellings say the same thing: an
+underscore or an asterisk for emphasis, a link written out or by reference, a
+heading underlined or prefixed.  Writing MarkDown gives one spelling of what the
+document says, not the one it arrived in.
 
 Going the other way, the two languages do not say all the same things, and where
 MarkDown falls short the conversion does the nearest thing:
 
--) MarkDown has no underline and no comments.  They are written as the HTML
-MarkDown allows in their place.
+-) MarkDown has no underline.  It is written as the HTML MarkDown allows in its
+place, and a comment is written as an HTML comment.
 -) MarkDown lists are numbered or bulleted and nothing else.  A list with
 markers of your own keeps them, as the first thing in each item.
 -) A processor which MarkDown has no form for is written as its contents alone,

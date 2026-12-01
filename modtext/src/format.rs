@@ -103,11 +103,10 @@ impl Printer<'_> {
                 _ => return None,
             };
             let text = text_of(children)?;
-            let fits = !info.contains('\n') && text.lines().all(|line| line.trim_end() != fence);
-            return fits.then(|| match text.as_str() {
-                "" => format!("{fence}{info}\n{fence}"),
-                text => format!("{fence}{info}\n{text}\n{fence}"),
-            });
+            let fits = !info.contains('\n')
+                && (text.is_empty() || text.ends_with('\n'))
+                && text.lines().all(|line| line.trim_end() != fence);
+            return fits.then(|| format!("{fence}{info}\n{text}{fence}"));
         }
         if let Some((_, item)) = language.list().filter(|(n, _)| *n == name) {
             let mut out = String::new();
