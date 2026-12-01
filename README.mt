@@ -131,6 +131,10 @@ an integer (`3`) or a decimal number (`1.5`).  A parameter list which cannot be
 read is an error.
 -) A body runs to its matching closing brace.  Braces inside a body must balance
 or be escaped.
+-) A block which stands alone, with nothing after its opening brace on that
+line, holds blocks: everything up to a line which is just the closing brace is
+read as a document is.  What it holds may be indented as far as you like.  Any
+other body is text.
 -) A block which is never closed is an error.  So that the rest of the document
 can still be checked, it is taken to end where the text around it ends.  Nothing
 inside it is shown as text.
@@ -155,12 +159,21 @@ paragraph it is in.
 -) Anything else is a paragraph, which runs until a blank line, a heading, a
 comment or a literal block.
 
+How far a line is indented is not part of its text.
+
 ## Lists
 
 A list marker is a number, a single letter, or up to three symbols, followed by
 a closing parenthesis and then a space or the end of the line.  Symbols in a
 marker may be escaped.  An item runs until the next line beginning with a marker
 or the end of the list.  A list ends where a paragraph would.
+
+Lines indented under an item belong to it, and so do blank lines with an
+indented line after them.  What an item holds is read as a document is, so an
+item may hold paragraphs, literal blocks and other lists.  Within an item a
+line beginning with a marker starts a list, even straight after text.  An item
+with no blank line in it holds its text as it is; an item with one holds
+paragraphs.
 
 A marker which is a single octothorpe is replaced by the item's position in the
 list, counting from one.  A list whose markers are then whole numbers each one

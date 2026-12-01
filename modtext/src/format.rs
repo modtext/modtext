@@ -49,8 +49,9 @@ struct Printer<'l> {
 }
 
 impl Printer<'_> {
-    /// One top-level block, in the most readable form which reads back as itself.
-    fn top(&self, node: &Node) -> String {
+    /// A block which stands on its own lines, in the most readable form which reads back as
+    /// itself.  Blocks within it are written the same way, each checked on its own.
+    fn block(&self, node: &Node) -> String {
         let mut expected = vec![Event::start(self.language.document(), vec![], Span::new(0, 0))];
         events_of(node, &mut expected);
         expected.push(Event::End);
@@ -64,14 +65,63 @@ impl Printer<'_> {
             if let Some(candidate) = self.sugar(tag, children).filter(|c| reads_back(c)) {
                 return candidate;
             }
+            // Blocks which have shorthand of their own are worth setting out on their own
+            // lines; otherwise the block is written out along one.
+            let nested = || self.nested(tag, children).filter(|c| reads_back(c));
+            let worth_nesting = children.iter().any(|child| self.has_shorthand(child));
+            if let Some(candidate) = nested().filter(|_| worth_nesting) {
+                return candidate;
+            }
             let mut candidate = String::new();
             self.explicit(tag, children, &mut candidate);
             if reads_back(&candidate) {
                 return candidate;
             }
+            if let Some(candidate) = nested().filter(|_| !worth_nesting) {
+                return candidate;
+            }
         }
         let long = longform::to_string(expected, self.language).unwrap_or_default();
         long.trim_end().to_string()
+    }
+
+    /// Whether a node is a block which is written on lines of its own.
+    fn stands_alone(&self, node: &Node) -> bool {
+        matches!(node, Node::Block(tag, _) if self.language.level(&tag.processor) == Level::Block)
+    }
+
+    /// Whether a block, or something within it, would be written with shorthand for whole
+    /// lines.
+    fn has_shorthand(&self, node: &Node) -> bool {
+        let Node::Block(tag, children) = node else {
+            return false;
+        };
+        let language = self.language;
+        let name = tag.processor.as_ref();
+        language.paragraph() == Some(name)
+            || language.fence().is_some_and(|(_, fence)| fence == name)
+            || language.list().is_some_and(|(list, _)| list == name)
+            || language.line_rules().iter().any(|rule| rule.processor == name)
+            || (children.iter().all(|child| self.stands_alone(child))
+                && children.iter().any(|child| self.has_shorthand(child)))
+    }
+
+    /// A block written with what it holds on lines of their own between its braces, if what
+    /// it holds is all blocks.
+    fn nested(&self, tag: &Tag, children: &[Node]) -> Option<String> {
+        let holds_blocks = self.language.body(&tag.processor) != Body::Raw
+            && !children.is_empty()
+            && children.iter().all(|child| self.stands_alone(child));
+        if !holds_blocks {
+            return None;
+        }
+        let mut out = String::new();
+        longform::write_tag(tag, &mut out);
+        let blocks: Vec<String> = children.iter().map(|child| self.block(child)).collect();
+        out.push('\n');
+        out.push_str(&blocks.join("\n\n"));
+        out.push_str("\n}");
+        Some(out)
     }
 
     /// The shorthand for a block which stands on its own lines, if it has one.
@@ -111,17 +161,50 @@ impl Printer<'_> {
                 if tag.processor != item || marker.is_empty() {
                     return None;
                 }
+                let mut written = String::new();
                 for c in marker.chars() {
                     if matches!(c, '\\' | ')') {
-                        out.push('\\');
+                        written.push('\\');
                     }
-                    out.push(c);
+                    written.push(c);
                 }
-                out.push(')');
-                let text = self.lines(children, true)?;
-                if !text.is_empty() {
+                written.push(')');
+                // What an item holds beyond its own text is written under it, indented as far
+                // as its text is.
+                let pad = " ".repeat(written.chars().count() + 1);
+                let under = |text: &str| -> String {
+                    let lines = text.lines().map(|line| match line {
+                        "" => String::new(),
+                        line => format!("{pad}{line}"),
+                    });
+                    lines.collect::<Vec<_>>().join("\n")
+                };
+                let own = children.iter().take_while(|child| !self.stands_alone(child)).count();
+                let (text, blocks) = children.split_at(own);
+                let paragraph = |node: &Node| matches!(node, Node::Block(tag, _) if language.paragraph() == Some(tag.processor.as_ref()));
+                let content = if blocks.is_empty() || (text.is_empty() && blocks.len() == 1 && paragraph(&blocks[0])) {
+                    // Text alone; and a paragraph alone has nothing to set it apart, so it is
+                    // written out in full.
+                    self.lines(children, true)?
+                } else if !blocks.iter().all(|block| self.stands_alone(block)) {
+                    return None;
+                } else if text.is_empty() {
+                    // Blocks, set apart from each other by blank lines.
+                    let blocks: Vec<String> = blocks.iter().map(|block| self.block(block)).collect();
+                    under(&blocks.join("\n\n")).trim_start().to_string()
+                } else {
+                    // The item's text, then blocks straight under it.
+                    let mut content = self.lines(text, true)?;
+                    for block in blocks {
+                        content.push('\n');
+                        content.push_str(&under(&self.block(block)));
+                    }
+                    content
+                };
+                out.push_str(&written);
+                if !content.is_empty() {
                     out.push(' ');
-                    out.push_str(&text);
+                    out.push_str(&content);
                 }
                 out.push('\n');
             }
@@ -408,7 +491,7 @@ pub fn write<'a, W: io::Write>(
         if std::mem::replace(&mut written, true) {
             out.write_all(b"\n")?;
         }
-        out.write_all(printer.top(&node).as_bytes())?;
+        out.write_all(printer.block(&node).as_bytes())?;
         out.write_all(b"\n")
     };
 

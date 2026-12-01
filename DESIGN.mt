@@ -24,7 +24,10 @@ being built.
 ## Phases
 
 #) The *parser* turns source into events, one top-level block at a time.  It
-never fails: a problem is reported and the stream stays well formed.
+never fails: a problem is reported and the stream stays well formed.  Blocks
+hold blocks: between a block's braces, and indented under a list item, the same
+reading is done again, so whatever shape a document can have, its source can
+be written in.
 #) The *rewrite* pass hands each block of a processor which asks for it to that
 processor, whole, and replaces the block with what comes back.  This is how
 lists number their items.  Only those blocks are ever held in memory.

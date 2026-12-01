@@ -36,6 +36,48 @@ pub struct Parser<'a> {
     state: State,
 }
 
+/// Where blocks are being read: at the top of the document, between a block's braces, or
+/// within a list item.
+#[derive(Clone, Copy)]
+struct Scope {
+    /// Where the text being read ends.
+    end: usize,
+    /// How many columns of each line's indentation belong to whatever encloses it.
+    indent: usize,
+    /// Whether a line which is just `}` ends it.
+    braced: bool,
+    /// Whether a list marker interrupts a paragraph, as it does within a list item.
+    lists_interrupt: bool,
+    /// How many blocks enclose it.
+    depth: usize,
+}
+
+/// A line as it is read within a scope: without the indentation which is the scope's.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    text: &'a str,
+    /// Where `text` begins.
+    start: usize,
+    /// Where the line after it begins.
+    next: usize,
+}
+
+impl Line<'_> {
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    /// Where the line's text ends, not counting space at its end.
+    fn end(&self) -> usize {
+        self.start + self.text.trim_end().len()
+    }
+
+    /// Where the line's text begins, not counting space at its start.
+    fn content(&self) -> usize {
+        self.start + (self.text.len() - self.text.trim_start().len())
+    }
+}
+
 impl<'a> Parser<'a> {
     pub fn new(src: &'a str, language: &'a Language, diagnostics: &'a Diagnostics) -> Self {
         Parser {
@@ -51,62 +93,129 @@ impl<'a> Parser<'a> {
 
     /// Parse the next top-level block into the queue.  Returns false at the end of the source.
     fn next_block(&mut self) -> bool {
+        let mut p = Inline::new(self.src, self.language, self.diagnostics);
+        let scope = Scope {
+            end: self.src.len(),
+            indent: 0,
+            braced: false,
+            lists_interrupt: false,
+            depth: 0,
+        };
+        if self.block(&mut p, scope).is_none() {
+            return false;
+        }
+        self.queue = p.out.into();
+        true
+    }
+
+    /// The line beginning at `pos`, as it reads within a scope.
+    fn line(&self, pos: usize, scope: Scope) -> Option<Line<'a>> {
+        if pos >= scope.end {
+            return None;
+        }
+        let (raw, next) = line_at(self.src, pos);
+        let raw = &raw[..raw.len().min(scope.end - pos)];
+        let mut columns = 0;
+        let mut at = 0;
+        for (index, c) in raw.char_indices() {
+            columns += match c {
+                _ if columns >= scope.indent => break,
+                ' ' => 1,
+                '\t' => 4,
+                _ => break,
+            };
+            at = index + 1;
+        }
+        Some(Line {
+            text: &raw[at..],
+            start: pos + at,
+            next: next.min(scope.end),
+        })
+    }
+
+    /// Whether a line carries on the paragraph before it.
+    fn continues(&self, line: Line, scope: Scope) -> bool {
+        let text = line.text.trim_start();
+        let language = self.language;
+        !(line.is_blank()
+            || (scope.braced && text.trim() == "}")
+            || fenced(language, text).is_some()
+            || language.match_line(text).is_some()
+            || (scope.lists_interrupt && language.list().is_some() && list_marker(text).is_some()))
+    }
+
+    /// Read every block there is in a scope.
+    fn blocks(&mut self, p: &mut Inline<'a>, scope: Scope) {
+        while self.block(p, scope).is_some() {}
+    }
+
+    /// Read the next block in a scope.  Returns `None` when there is none, and otherwise
+    /// whether the block is a paragraph written as one.
+    fn block(&mut self, p: &mut Inline<'a>, scope: Scope) -> Option<bool> {
         let src = self.src;
         let language = self.language;
         let mid_line = std::mem::take(&mut self.mid_line);
         if !mid_line {
             loop {
-                if self.pos >= src.len() {
-                    return false;
+                let line = self.line(self.pos, scope)?;
+                if scope.braced && line.text.trim() == "}" {
+                    return None;
                 }
-                let (line, next) = line_at(src, self.pos);
-                if !line.trim().is_empty() {
+                if !line.is_blank() {
                     break;
                 }
-                self.pos = next;
+                self.pos = line.next;
             }
         }
-        let start = self.pos;
-        let (line, next) = line_at(src, start);
-        let line_span = Span::new(start, start + line.len());
-        let mut p = Inline::new(src, language, self.diagnostics);
+        let line = self.line(self.pos, scope)?;
+        let (text, start, next) = (line.text, line.start, line.next);
+        let line_span = Span::new(start, line.end());
 
         if mid_line {
-            self.paragraph(&mut p, start);
-        } else if let Some((info, fence, name)) = fenced(language, line) {
-            let mut content_end = src.len();
+            self.paragraph(p, scope);
+            return Some(true);
+        }
+        if let Some((info, fence, name)) = fenced(language, text) {
+            // The text of a literal block is its lines, each with its line ending.
+            let mut lines = Vec::new();
             let mut cursor = next;
             let mut closed = false;
-            self.pos = src.len();
-            while cursor < src.len() {
-                let (l, n) = line_at(src, cursor);
-                if l.trim_end() == fence {
-                    content_end = cursor;
-                    self.pos = n;
+            while let Some(l) = self.line(cursor, scope) {
+                cursor = l.next;
+                if l.text.trim_end() == fence {
                     closed = true;
                     break;
                 }
-                cursor = n;
+                lines.push((l.start, l.next));
             }
+            self.pos = cursor;
             if !closed {
                 self.diagnostics
                     .report(Some(line_span), "this literal block is never closed");
             }
-            // The text of a literal block is its lines, each with its line ending.
-            let content = &src[next.min(content_end)..content_end];
             let info = info.trim();
             let params = match info {
                 "" => vec![],
                 _ if is_ident(info) => vec![Param::Symbol(Cow::Borrowed(info))],
                 _ => vec![Param::Str(Cow::Borrowed(info))],
             };
-            let span = Span::new(start, self.pos);
-            p.out.push(Event::start(name, params, span));
-            if !content.is_empty() {
-                p.out.push(Event::Text(Cow::Borrowed(content)));
+            p.out.push(Event::start(name, params, Span::new(start, self.pos)));
+            // Lines which follow on from each other in the source are one piece of text.
+            let mut run: Option<(usize, usize)> = None;
+            for (from, to) in lines {
+                match &mut run {
+                    Some((_, end)) if *end == from => *end = to,
+                    _ => {
+                        p.out.extend(run.map(|(a, b)| Event::Text(Cow::Borrowed(&src[a..b]))));
+                        run = Some((from, to));
+                    }
+                }
             }
+            p.out.extend(run.filter(|(a, b)| a < b).map(|(a, b)| Event::Text(Cow::Borrowed(&src[a..b]))));
             p.out.push(Event::End);
-        } else if let Some(found) = language.match_line(line) {
+            return Some(false);
+        }
+        if let Some(found) = language.match_line(text.trim_end()) {
             p.out.push(Event::start(found.rule.processor.as_str(), found.params, line_span));
             match found.body {
                 Some(body) if found.rule.raw => {
@@ -116,84 +225,59 @@ impl<'a> Parser<'a> {
                 }
                 Some(body) => {
                     let at = offset(src, body);
-                    p.run(at, at + body.len(), 1);
+                    p.run(at, at + body.len(), scope.depth + 1, Vec::new());
                 }
                 None => {}
             }
             p.out.push(Event::End);
             self.pos = next;
-        } else if self.standalone_block(&mut p, start) {
-            // A block standing outside any paragraph, e.g. a multi-line `%Comment{ ... }`.
-        } else if let Some(((marker, rest), (list_name, item_name))) =
-            list_marker(line).zip(language.list())
-        {
-            let list = p.out.len();
-            p.out.push(Event::start(list_name, vec![], line_span));
-            let mut marker = marker;
-            let mut item_line = start;
-            let mut item_start = offset(src, rest);
-            let mut item_end = item_start + rest.len();
-            let mut cursor = next;
-            while cursor < src.len() {
-                let (l, n) = line_at(src, cursor);
-                if !continues(self.language, l) {
-                    break;
-                }
-                if let Some((next_marker, rest)) = list_marker(l) {
-                    let marker = std::mem::replace(&mut marker, next_marker);
-                    p.item(item_name, marker, item_line, item_start, item_end);
-                    item_line = cursor;
-                    item_start = offset(src, rest);
-                    item_end = item_start + rest.len();
-                } else {
-                    item_end = cursor + l.trim_end().len();
-                }
-                cursor = n;
-            }
-            p.item(item_name, marker, item_line, item_start, item_end);
-            p.out.push(Event::End);
-            p.set_span(list, Span::new(start, item_end));
-            self.pos = cursor;
-        } else {
-            self.paragraph(&mut p, start);
+            return Some(false);
         }
-
-        self.queue = p.out.into();
-        true
+        if self.standalone_block(p, scope, line) {
+            return Some(false);
+        }
+        if let Some(((marker, rest), names)) = list_marker(text).zip(language.list()) {
+            self.list(p, scope, line, marker, rest, names);
+            return Some(false);
+        }
+        self.paragraph(p, scope);
+        Some(true)
     }
 
-    fn paragraph(&mut self, p: &mut Inline<'a>, start: usize) {
-        let src = self.src;
-        let (line, next) = line_at(src, start);
-        let first = start + (line.len() - line.trim_start().len());
-        let mut end = start + line.trim_end().len();
-        let mut cursor = next;
-        while cursor < src.len() {
-            let (l, n) = line_at(src, cursor);
-            if !continues(self.language, l) {
-                break;
+    fn paragraph(&mut self, p: &mut Inline<'a>, scope: Scope) {
+        let Some(first) = self.line(self.pos, scope) else {
+            return;
+        };
+        let start = first.content();
+        let mut end = first.end();
+        let mut cursor = first.next;
+        // The space a line begins with is not part of the text.
+        let mut holes = Vec::new();
+        while let Some(line) = self.line(cursor, scope).filter(|line| self.continues(*line, scope)) {
+            if line.content() > cursor {
+                holes.push((cursor, line.content()));
             }
-            end = cursor + l.trim_end().len();
-            cursor = n;
+            end = line.end();
+            cursor = line.next;
         }
         self.pos = cursor;
-        if first >= end {
+        if start >= end {
             return;
         }
         match self.language.paragraph() {
             Some(name) => {
-                p.out.push(Event::start(name, vec![], Span::new(first, end)));
-                p.run(first, end, 1);
+                p.out.push(Event::start(name, vec![], Span::new(start, end)));
+                p.run(start, end, scope.depth + 1, holes);
                 p.out.push(Event::End);
             }
-            None => p.run(first, end, 0),
+            None => p.run(start, end, scope.depth, holes),
         }
     }
 
     /// A line beginning with a block stands alone unless the block's processor is inline.
-    fn standalone_block(&mut self, p: &mut Inline<'a>, start: usize) -> bool {
+    fn standalone_block(&mut self, p: &mut Inline<'a>, scope: Scope, line: Line<'a>) -> bool {
         let src = self.src;
-        let Some(rest) = src[start..].strip_prefix('%') else {
+        let Some(rest) = line.text.strip_prefix('%') else {
             return false;
         };
         let name_end = rest
@@ -206,25 +290,165 @@ impl<'a> Parser<'a> {
         {
             return false;
         }
-        p.pos = start;
-        p.limit = src.len();
-        p.depth = 0;
-        if !p.block() {
+        p.limit = scope.end;
+        p.depth = scope.depth;
+        p.holes.clear();
+        p.pos = line.start;
+        let Some(params) = p.head() else {
             // Already reported; the line is read as a paragraph instead.
-            p.quiet = Some(start);
+            p.quiet = Some(line.start);
+            return false;
+        };
+
+        // With nothing after its brace, what the block holds is blocks, up to a line which is
+        // just the closing brace.
+        let holds_blocks = self.language.body(name) != Body::Raw
+            && src[p.pos..line.next].trim_end() == "{"
+            && scope.depth + 1 < MAX_NESTING;
+        if holds_blocks {
+            let event = p.out.len();
+            p.out.push(Event::start(name, params, Span::new(line.start, p.pos)));
+            self.pos = line.next;
+            // What it holds is indented as far as its first line is.
+            let mut inner = Scope {
+                indent: 0,
+                braced: true,
+                lists_interrupt: false,
+                depth: scope.depth + 1,
+                ..scope
+            };
+            let mut ahead = self.pos;
+            while let Some(first) = self.line(ahead, inner) {
+                if !first.is_blank() {
+                    let indentation = &first.text[..first.content() - first.start];
+                    inner.indent = indentation.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+                    break;
+                }
+                ahead = first.next;
+            }
+            self.blocks(p, inner);
+            match self.line(self.pos, inner) {
+                Some(close) if close.text.trim() == "}" => self.pos = close.next,
+                _ => {
+                    let message = format!("`%{name}{{` is never closed");
+                    self.diagnostics.report(Some(Span::new(line.start, line.end())), message);
+                }
+            }
+            p.out.push(Event::End);
+            p.set_span(event, Span::new(line.start, self.pos.min(scope.end)));
+            return true;
+        }
+
+        p.pos = line.start;
+        if !p.block() {
+            p.quiet = Some(line.start);
             return false;
         }
         // Anything left on the line begins a new paragraph.
         let end = p.pos;
-        let eol = src[end..].find('\n').map_or(src.len(), |i| end + i);
+        let eol = src[end..scope.end].find('\n').map_or(scope.end, |i| end + i);
         let rest = &src[end..eol];
         if rest.trim().is_empty() {
-            self.pos = (eol + 1).min(src.len());
+            self.pos = (eol + 1).min(scope.end);
         } else {
             self.pos = end + (rest.len() - rest.trim_start().len());
             self.mid_line = true;
         }
         true
+    }
+
+    /// Read a list, beginning with the line which is its first item's.
+    fn list(
+        &mut self,
+        p: &mut Inline<'a>,
+        scope: Scope,
+        first: Line<'a>,
+        marker: Cow<'a, str>,
+        rest: &'a str,
+        (list_name, item_name): (&'a str, &'static str),
+    ) {
+        let src = self.src;
+        let list = p.out.len();
+        p.out.push(Event::start(list_name, vec![], Span::new(first.start, first.end())));
+        let indented = |line: &Line| line.text.starts_with([' ', '\t']);
+        let mut item = Some((first, marker, rest));
+        let mut cursor = first.next;
+        let mut list_end = first.end();
+        while let Some((line, marker, rest)) = item.take() {
+            // The item's own text begins this many columns in; what is indented under it,
+            // further than the marker, belongs to it.
+            let content = if rest.is_empty() { line.end() } else { offset(src, rest) };
+            let columns = src[line.start..content].chars().count();
+            let mut end = line.end();
+            let mut loose = false;
+            cursor = line.next;
+            while let Some(next) = self.line(cursor, scope) {
+                if scope.braced && next.text.trim() == "}" {
+                    break;
+                }
+                if next.is_blank() {
+                    // Blank lines belong to the item if something indented follows them.
+                    let mut ahead = next.next;
+                    let mut after = None;
+                    while let Some(line) = self.line(ahead, scope) {
+                        if !line.is_blank() {
+                            after = Some(line);
+                            break;
+                        }
+                        ahead = line.next;
+                    }
+                    match after.filter(indented) {
+                        Some(_) => {
+                            loose = true;
+                            cursor = ahead;
+                        }
+                        None => break,
+                    }
+                } else if indented(&next) {
+                    end = next.end();
+                    cursor = next.next;
+                } else if let Some((marker, rest)) = list_marker(next.text) {
+                    item = Some((next, marker, rest));
+                    break;
+                } else if self.continues(next, scope) {
+                    end = next.end();
+                    cursor = next.next;
+                } else {
+                    break;
+                }
+            }
+            list_end = end;
+
+            p.out.push(Event::start(item_name, vec![Param::Str(marker)], Span::new(line.start, end)));
+            if content < end {
+                let inner = Scope {
+                    end,
+                    indent: scope.indent + columns,
+                    braced: false,
+                    lists_interrupt: true,
+                    depth: scope.depth + 2,
+                };
+                if inner.depth >= MAX_NESTING {
+                    p.run(content, end, inner.depth, Vec::new());
+                } else {
+                    let before = p.out.len();
+                    let mid_line = std::mem::take(&mut self.mid_line);
+                    self.pos = content;
+                    let begins_with_text = self.block(p, inner) == Some(true);
+                    self.blocks(p, inner);
+                    self.mid_line = mid_line;
+                    // An item with no blank line in it is tight: the text it begins with
+                    // is its own, and not a paragraph within it.
+                    if begins_with_text && !loose {
+                        p.unwrap(before);
+                    }
+                }
+            }
+            p.out.push(Event::End);
+        }
+        p.out.push(Event::End);
+        p.set_span(list, Span::new(first.start, list_end));
+        self.pos = cursor;
     }
 }
 
@@ -270,13 +494,6 @@ fn offset(src: &str, part: &str) -> usize {
 pub(crate) fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'static str, &'a str)> {
     let (fence, name) = language.fence()?;
     Some((line.strip_prefix(fence)?, fence, name))
-}
-
-/// Whether a line carries on the paragraph or list before it.
-fn continues(language: &Language, line: &str) -> bool {
-    !line.trim().is_empty()
-        && fenced(language, line).is_none()
-        && language.match_line(line).is_none()
 }
 
 pub(crate) fn is_ident(s: &str) -> bool {
@@ -353,6 +570,10 @@ struct Inline<'a> {
     absent: HashMap<(&'static str, bool), (usize, usize)>,
     /// The offset of a block whose problem has already been reported.
     quiet: Option<usize>,
+    /// Stretches of the text which are not part of it: the space each line begins with.
+    holes: Vec<(usize, usize)>,
+    /// The next of them.
+    hole: usize,
     out: Vec<Event<'a>>,
 }
 
@@ -368,26 +589,42 @@ impl<'a> Inline<'a> {
             open: Vec::new(),
             absent: HashMap::new(),
             quiet: None,
+            holes: Vec::new(),
+            hole: 0,
             out: Vec::new(),
         }
     }
 
-    /// Parse `src[start..end]` as inline markup.  `depth` is how many blocks the sugar around
-    /// it stands for, so that nesting is counted the same as in the equivalent long form.
-    fn run(&mut self, start: usize, end: usize, depth: usize) {
+    /// Parse `src[start..end]` as inline markup, leaving out the `holes` in it.  `depth` is how
+    /// many blocks the shorthand around it stands for, so that nesting is counted the same as in
+    /// the equivalent long form.
+    fn run(&mut self, start: usize, end: usize, depth: usize, holes: Vec<(usize, usize)>) {
         self.pos = start;
         self.limit = end;
         self.depth = depth;
+        self.holes = holes;
+        self.hole = 0;
         self.open.clear();
         self.absent.clear();
         self.nodes(End::Limit);
+        self.holes.clear();
     }
 
-    fn item(&mut self, name: &'a str, marker: Cow<'a, str>, line: usize, start: usize, end: usize) {
-        let params = vec![Param::Str(marker)];
-        self.out.push(Event::start(name, params, Span::new(line, end)));
-        self.run(start, end, 2);
-        self.out.push(Event::End);
+    /// Take away the block which starts at `event`, leaving what it holds.
+    fn unwrap(&mut self, event: usize) {
+        let mut depth = 0usize;
+        let end = self.out[event..].iter().position(|e| {
+            match e {
+                Event::Start(_) => depth += 1,
+                Event::End => depth -= 1,
+                Event::Text(_) => {}
+            }
+            depth == 0
+        });
+        if let Some(end) = end {
+            self.out.remove(event + end);
+            self.out.remove(event);
+        }
     }
 
     fn set_span(&mut self, event: usize, span: Span) {
@@ -600,6 +837,16 @@ impl<'a> Inline<'a> {
         let language = self.language;
         let mut open_braces = 0usize;
         loop {
+            // Step over the space a line begins with.
+            while let Some(&(from, to)) = self.holes.get(self.hole) {
+                if self.pos < from {
+                    break;
+                }
+                self.hole += 1;
+                if self.pos == from {
+                    self.pos = to;
+                }
+            }
             let Some(c) = self.byte(self.pos) else {
                 return end == End::Limit;
             };
@@ -636,7 +883,8 @@ impl<'a> Inline<'a> {
                     // Plain text: take everything up to the next significant byte at once.
                     let bytes = self.src.as_bytes();
                     let mut stop = at + 1;
-                    while stop < self.limit && !language.is_special(bytes[stop]) {
+                    let hole = self.holes.get(self.hole).map_or(self.limit, |hole| hole.0);
+                    while stop < self.limit && stop != hole && !language.is_special(bytes[stop]) {
                         stop += 1;
                     }
                     self.text(at, stop);
@@ -650,9 +898,9 @@ impl<'a> Inline<'a> {
         }
     }
 
-    /// Parse `%Name[params]{body}` starting at the `%`.  Returns false, having emitted nothing,
-    /// if this is not a block; the caller then treats the `%` as text.
-    fn block(&mut self) -> bool {
+    /// Read the name and parameters of a block starting at the `%`, leaving the position after
+    /// them.  Returns `None`, having reported why if there is a reason, if this is not a block.
+    fn head(&mut self) -> Option<Vec<Param<'a>>> {
         let src = self.src;
         let origin = self.pos;
         let start = origin + 1;
@@ -666,26 +914,36 @@ impl<'a> Inline<'a> {
         let name = &src[start..at];
         let has_params = self.byte(at) == Some(b'[');
         if !is_ident(name) || !(has_params || self.byte(at) == Some(b'{')) {
-            return false;
+            return None;
         }
         if self.depth + self.open.len() >= MAX_NESTING {
             let message = format!("`%{name}` is nested more than {MAX_NESTING} deep");
             self.report(origin, at, message);
-            return false;
+            return None;
         }
         self.pos = at;
-        let mut params = Vec::new();
-        if has_params {
-            self.pos += 1;
-            match self.params() {
-                Some(parsed) => params = parsed,
-                None => {
-                    let end = self.pos.clamp(at + 1, self.limit);
-                    self.report(origin, end, format!("the parameters of `%{name}` cannot be read"));
-                    return false;
-                }
-            }
+        if !has_params {
+            return Some(Vec::new());
         }
+        self.pos += 1;
+        let params = self.params();
+        if params.is_none() {
+            let end = self.pos.clamp(at + 1, self.limit);
+            self.report(origin, end, format!("the parameters of `%{name}` cannot be read"));
+        }
+        params
+    }
+
+    /// Parse `%Name[params]{body}` starting at the `%`.  Returns false, having emitted nothing,
+    /// if this is not a block; the caller then treats the `%` as text.
+    fn block(&mut self) -> bool {
+        let src = self.src;
+        let origin = self.pos;
+        let Some(params) = self.head() else {
+            return false;
+        };
+        let name_end = src[origin + 1..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
+        let name = &src[origin + 1..origin + 1 + name_end.unwrap_or(0)];
         let event = self.out.len();
         self.out.push(Event::start(name, params, Span::new(origin, self.pos)));
         let children = self.out.len();

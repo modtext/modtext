@@ -717,3 +717,93 @@ fn a_literal_which_names_a_processor_is_handed_to_it() {
         "%Paragraph{%Shout{HI}}\n"
     );
 }
+
+const NESTED: &str = "\
+%Quote{
+A quotation
+over lines.
+
+Its second paragraph.
+
+-) a list in it
+}
+
+1) first
+2) second, wrapped
+with *style*
+   -) nested a
+   -) nested b
+      1) deep
+3) third
+
+   a second paragraph in the item
+
+   ```sh
+   ls
+     indented
+   ```
+4) # a heading in an item
+";
+
+#[test]
+fn blocks_hold_blocks() {
+    assert_eq!(
+        fragment(NESTED),
+        "<blockquote><p>A quotation\nover lines.</p>\n<p>Its second paragraph.</p>\n\
+         <ul>\n<li>a list in it</li>\n</ul>\n</blockquote>\n\
+         <ol>\n<li value=\"1\">first</li>\n\
+         <li value=\"2\">second, wrapped\nwith <strong>style</strong><ul>\n<li>nested a</li>\n\
+         <li>nested b<ol>\n<li value=\"1\">deep</li>\n</ol>\n</li>\n</ul>\n</li>\n\
+         <li value=\"3\"><p>third</p>\n<p>a second paragraph in the item</p>\n\
+         <pre><code data-processor=\"sh\">ls\n  indented\n</code></pre>\n</li>\n\
+         <li value=\"4\"><h1>a heading in an item</h1>\n</li>\n</ol>\n"
+    );
+    // It is written back the way it was written.
+    let written = format::to_string(lang().parse(NESTED, &Diagnostics::new()), lang()).unwrap();
+    assert_eq!(written, NESTED);
+    assert_round_trips(NESTED);
+}
+
+#[test]
+fn how_a_line_is_indented_is_not_part_of_its_text() {
+    // However the lines of a paragraph or an item are indented, the text is the same.
+    assert!(compile("a paragraph\n    indented\n\tby a tab") == compile("a paragraph\nindented\nby a tab"));
+    assert!(compile("1) an item\n   wrapped\n2) next") == compile("1) an item\nwrapped\n2) next"));
+    // An item with no blank line in it holds its text; with one, paragraphs.
+    assert_eq!(long("1) a\n   b"), "%List[ordered]{\n    %Item[\"1\"]{a\nb}\n}\n");
+    assert_eq!(
+        long("1) a\n\n   b"),
+        "%List[ordered]{\n    %Item[\"1\"]{%Paragraph{a}%Paragraph{b}}\n}\n"
+    );
+    // A blank line with nothing indented after it ends the list, as it always has.
+    assert_eq!(fragment("-) a\n\nb"), "<ul>\n<li>a</li>\n</ul>\n<p>b</p>\n");
+}
+
+#[test]
+fn braces_which_hold_blocks_close_on_a_line_of_their_own() {
+    // On one line, a block holds text.  With nothing after its brace, it holds blocks.
+    assert_eq!(fragment("%Quote{some *text*}"), "<blockquote>some <strong>text</strong></blockquote>\n");
+    assert_eq!(
+        fragment("%Quote{\n    # Indented as\n\n    you like\n}\n\nafter"),
+        "<blockquote><h1>Indented as</h1>\n<p>you like</p>\n</blockquote>\n<p>after</p>\n"
+    );
+    assert_eq!(
+        fragment("%Quote{\n%Quote{\ninner\n}\n\nouter\n}"),
+        "<blockquote><blockquote><p>inner</p>\n</blockquote>\n<p>outer</p>\n</blockquote>\n"
+    );
+    let (out, problems) = render("%Quote{\nnever closed\n\nmore");
+    assert_eq!(out, "<blockquote><p>never closed</p>\n<p>more</p>\n</blockquote>\n");
+    assert_eq!(problems, ["1:1: `%Quote{` is never closed"]);
+
+    // Nesting as deep as is allowed, and deeper, by braces and by indentation.
+    let braces = format!("{}x\n{}", "%Quote{\n".repeat(300), "}\n".repeat(300));
+    let (out, problems) = render(&braces);
+    assert_eq!(out.matches("<blockquote>").count(), modtext::parser::MAX_NESTING);
+    assert!(problems[0].ends_with("`%Quote` is nested more than 128 deep"), "{:?}", problems.first());
+    let mut items = String::new();
+    for depth in 0..300 {
+        items.push_str(&format!("{}-) item\n", "   ".repeat(depth)));
+    }
+    assert!(render(&items).0.matches("<ul>").count() < modtext::parser::MAX_NESTING);
+    assert_round_trips(&items);
+}
