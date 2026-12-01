@@ -1,5 +1,5 @@
 use modtext::diagnostics::Lines;
-use modtext::{html, ir, longform, Diagnostics, Doc, Event, Parser};
+use modtext::{html, ir, longform, Diagnostics, Doc, Event, Language};
 use std::io::{BufWriter, Read, Write};
 use std::process::ExitCode;
 
@@ -14,8 +14,8 @@ commands:
   check    report problems in the document and write nothing
 
 <file> may be %Text source, a compiled .mtb IR, or - for source on stdin.
-Problems are reported as file:line:column on stderr, and make the exit status 1.
-With -o, nothing is written if there are problems.";
+Problems are reported as file:line:column on stderr.  A document with problems
+makes the exit status 1 and nothing is written for it.";
 
 fn main() -> ExitCode {
     match run() {
@@ -68,19 +68,37 @@ fn run() -> Result<bool, String> {
     }
 
     // Either kind of input becomes the same stream of events.
-    let diagnostics = Diagnostics::new();
+    let language = Language::standard();
     let doc;
     let mut source = None;
-    let events: Box<dyn Iterator<Item = Event>> = if input.ends_with(".mtb") {
-        doc = Doc::from_bytes(&bytes).map_err(|e| format!("{input}: {e}"))?;
-        Box::new(doc.events())
+    if input.ends_with(".mtb") {
+        doc = Some(Doc::from_bytes(&bytes).map_err(|e| format!("{input}: {e}"))?);
     } else {
+        doc = None;
         let text = std::str::from_utf8(&bytes).map_err(|_| format!("{input}: not valid UTF-8"))?;
         source = Some(text);
-        Box::new(Parser::new(text, &diagnostics))
+    }
+    let events = |diagnostics| -> Box<dyn Iterator<Item = Event> + '_> {
+        match (&doc, source) {
+            (Some(doc), _) => Box::new(language.check(doc.events(), diagnostics)),
+            (None, text) => Box::new(language.parse(text.unwrap_or(""), diagnostics)),
+        }
     };
 
-    // A file is written under a temporary name and only moved into place if all went well.
+    // Check the whole document first, so that every problem is reported and nothing is written
+    // for a document which has any.  Reading it is cheap next to holding its output back.
+    let diagnostics = Diagnostics::new();
+    events(&diagnostics).for_each(drop);
+    let problems = diagnostics.take();
+    let lines = source.map(Lines::new);
+    for problem in &problems {
+        eprintln!("{}", problem.display(&input, lines.as_ref()));
+    }
+    if !problems.is_empty() || command == "check" {
+        return Ok(problems.is_empty());
+    }
+
+    // A file is written under a temporary name and moved into place once it is complete.
     let temporary = output.as_ref().map(|path| format!("{path}.tmp"));
     let mut out: Box<dyn Write> = match &temporary {
         Some(path) => {
@@ -89,36 +107,28 @@ fn run() -> Result<bool, String> {
         }
         None => Box::new(BufWriter::new(std::io::stdout().lock())),
     };
+    let events = events(&diagnostics);
     let written = match command.as_str() {
-        "render" if fragment => html::render(events, &mut out).map_err(|e| e.to_string()),
-        "render" => html::render_page(events, &input, &mut out).map_err(|e| e.to_string()),
-        "expand" => longform::write(events, &mut out).map_err(|e| e.to_string()),
-        "events" => write_events(events, &mut out).map_err(|e| e.to_string()),
-        "check" => {
-            events.for_each(drop);
-            Ok(())
+        "render" if fragment => html::render(events, language, &mut out).map_err(|e| e.to_string()),
+        "render" => {
+            html::render_page(events, language, &input, &mut out).map_err(|e| e.to_string())
         }
+        "expand" => longform::write(events, language, &mut out).map_err(|e| e.to_string()),
+        "events" => write_events(events, &mut out).map_err(|e| e.to_string()),
         _ => ir::build(events)
             .map_err(|e| e.to_string())
             .and_then(|compiled| out.write_all(&compiled).map_err(|e| e.to_string())),
     };
     let written = written.and_then(|()| out.flush().map_err(|e| e.to_string()));
     drop(out);
-
-    let problems = diagnostics.take();
-    let lines = source.map(Lines::new);
-    for problem in &problems {
-        eprintln!("{}", problem.display(&input, lines.as_ref()));
-    }
-    let clean = problems.is_empty() && written.is_ok();
     if let (Some(temporary), Some(path)) = (&temporary, &output) {
-        if clean {
+        if written.is_ok() {
             std::fs::rename(temporary, path).map_err(|e| format!("{path}: {e}"))?;
         } else {
             let _ = std::fs::remove_file(temporary);
         }
     }
-    written.map(|()| clean)
+    written.map(|()| true)
 }
 
 fn write_events<'a>(

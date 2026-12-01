@@ -1,11 +1,11 @@
-//! The formatting phase: a registry of processors, and the default set which renders HTML.
+//! The formatting phase: renders a stream of events as HTML.
 //!
-//! Rendering is a single pass over an event stream, writing output as it goes.  Nothing is
-//! buffered unless a processor asks to capture its body.
+//! How each processor is rendered comes from the language.  Rendering is a single pass which
+//! writes as it goes and buffers nothing.
 
-use crate::event::{Balance, Event, Param, StreamError, Tag};
+use crate::event::{Balance, Event, StreamError, Tag};
+use crate::module::Language;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt;
 use std::io;
 
@@ -20,7 +20,7 @@ pub enum RenderError {
 impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RenderError::Processor { processor, message } => write!(f, "%{processor}: {message}"),
+            RenderError::Processor { processor, message } => write!(f, "%{processor} {message}"),
             RenderError::Stream(e) => e.fmt(f),
             RenderError::Io(e) => e.fmt(f),
         }
@@ -41,10 +41,10 @@ impl From<io::Error> for RenderError {
     }
 }
 
-fn error<T>(tag: &Tag, message: &str) -> Result<T, RenderError> {
+fn error<T>(tag: &Tag, message: impl Into<String>) -> Result<T, RenderError> {
     Err(RenderError::Processor {
         processor: tag.processor.to_string(),
-        message: message.to_string(),
+        message: message.into(),
     })
 }
 
@@ -55,8 +55,6 @@ pub enum Handling {
         open: Cow<'static, str>,
         close: Cow<'static, str>,
     },
-    /// Buffer the rendered body and write whatever the function makes of it.
-    Capture(Box<dyn FnOnce(String) -> Result<String, RenderError>>),
     /// Drop the block and everything in it.
     Skip,
 }
@@ -72,181 +70,63 @@ impl Handling {
 
 /// Where a block sits in the document.
 pub struct Context<'c> {
-    /// The processor of the enclosing block, if any.
-    pub parent: Option<&'c str>,
+    /// The enclosing block, if any.
+    pub parent: Option<&'c Tag<'c>>,
 }
 
-pub type Processor = Box<dyn Fn(&Tag, &Context) -> Result<Handling, RenderError>>;
+/// Render a stream of events to `out` as an HTML fragment.
+pub fn render<'a, W: io::Write>(
+    events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
+    out: &mut W,
+) -> Result<(), RenderError> {
+    // Each open block and what to write when it closes.
+    let mut open: Vec<(Tag<'a>, Cow<'static, str>)> = Vec::new();
+    let mut skipping = 0usize;
+    let mut balance = Balance::default();
 
-enum Scope {
-    Close(Cow<'static, str>),
-    Capture(Box<dyn FnOnce(String) -> Result<String, RenderError>>),
-}
-
-#[derive(Default)]
-pub struct Registry {
-    processors: HashMap<String, Processor>,
-}
-
-impl Registry {
-    /// A registry with no processors.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register<F>(&mut self, name: &str, processor: F)
-    where
-        F: Fn(&Tag, &Context) -> Result<Handling, RenderError> + 'static,
-    {
-        self.processors.insert(name.to_string(), Box::new(processor));
-    }
-
-    /// Render a stream of events to `out`.
-    pub fn render<'a, W: io::Write>(
-        &self,
-        events: impl IntoIterator<Item = Event<'a>>,
-        out: &mut W,
-    ) -> Result<(), RenderError> {
-        let mut scopes: Vec<(Cow<'a, str>, Scope)> = Vec::new();
-        let mut captures: Vec<String> = Vec::new();
-        let mut skipping = 0usize;
-        let mut balance = Balance::default();
-        let mut emit = |captures: &mut Vec<String>, text: &str| match captures.last_mut() {
-            Some(buffer) => {
-                buffer.push_str(text);
-                Ok(())
-            }
-            None => out.write_all(text.as_bytes()),
-        };
-
-        for event in events {
-            match &event {
-                Event::Start(_) => balance.start()?,
-                Event::Text(_) => balance.text()?,
-                Event::End => balance.end()?,
-            }
-            if skipping > 0 {
-                match event {
-                    Event::Start(_) => skipping += 1,
-                    Event::End => skipping -= 1,
-                    Event::Text(_) => {}
-                }
-                continue;
-            }
+    for event in events {
+        match &event {
+            Event::Start(_) => balance.start()?,
+            Event::Text(_) => balance.text()?,
+            Event::End => balance.end()?,
+        }
+        if skipping > 0 {
             match event {
-                Event::Start(tag) => {
-                    let Some(processor) = self.processors.get(tag.processor.as_ref()) else {
-                        return error(&tag, "no processor registered with this name");
-                    };
-                    let context = Context {
-                        parent: scopes.last().map(|(name, _)| name.as_ref()),
-                    };
-                    match processor(&tag, &context)? {
-                        Handling::Wrap { open, close } => {
-                            emit(&mut captures, &open)?;
-                            scopes.push((tag.processor, Scope::Close(close)));
-                        }
-                        Handling::Capture(finish) => {
-                            captures.push(String::new());
-                            scopes.push((tag.processor, Scope::Capture(finish)));
-                        }
-                        Handling::Skip => skipping = 1,
+                Event::Start(_) => skipping += 1,
+                Event::End => skipping -= 1,
+                Event::Text(_) => {}
+            }
+            continue;
+        }
+        match event {
+            Event::Start(tag) => {
+                let Some(processor) = language.get(&tag.processor) else {
+                    return error(&tag, "is not a known processor");
+                };
+                let Some(html) = processor.html_fn() else {
+                    return error(&tag, "cannot be rendered as HTML");
+                };
+                let context = Context {
+                    parent: open.last().map(|(parent, _)| parent),
+                };
+                match html(&tag, &context) {
+                    Ok(Handling::Wrap { open: opening, close }) => {
+                        out.write_all(opening.as_bytes())?;
+                        open.push((tag, close));
                     }
+                    Ok(Handling::Skip) => skipping = 1,
+                    Err(message) => return error(&tag, message),
                 }
-                Event::Text(text) => emit(&mut captures, &escape(&text))?,
-                Event::End => match scopes.pop().ok_or(StreamError::UnmatchedEnd)?.1 {
-                    Scope::Close(close) => emit(&mut captures, &close)?,
-                    Scope::Capture(finish) => {
-                        let body = captures.pop().unwrap_or_default();
-                        emit(&mut captures, &finish(body)?)?;
-                    }
-                },
+            }
+            Event::Text(text) => out.write_all(escape(&text).as_bytes())?,
+            Event::End => {
+                let (_, close) = open.pop().ok_or(StreamError::UnmatchedEnd)?;
+                out.write_all(close.as_bytes())?;
             }
         }
-        Ok(balance.finish()?)
     }
-
-    /// The default %Text module set, rendering to HTML.
-    pub fn html() -> Self {
-        let mut r = Registry::new();
-        let wrap = |open: &'static str, close: &'static str| {
-            move |_: &Tag, _: &Context| Ok(Handling::wrap(open, close))
-        };
-
-        r.register("Document", wrap("", ""));
-        r.register("Paragraph", wrap("<p>", "</p>\n"));
-        r.register("Quote", wrap("<blockquote>", "</blockquote>\n"));
-        r.register("Comment", |_, _| Ok(Handling::Skip));
-        r.register("escape", wrap("<span data-escaped>", "</span>"));
-        r.register("Heading", |tag, _| match tag.params.as_slice() {
-            [Param::Int(level @ 1..=6)] => {
-                Ok(Handling::wrap(format!("<h{level}>"), format!("</h{level}>\n")))
-            }
-            _ => error(tag, "expected a single level parameter from 1 to 6"),
-        });
-        r.register("Style", |tag, _| {
-            let kind = match tag.params.as_slice() {
-                [Param::Symbol(kind)] => kind.as_ref(),
-                _ => "",
-            };
-            Ok(match kind {
-                "bold" => Handling::wrap("<strong>", "</strong>"),
-                "italic" => Handling::wrap("<em>", "</em>"),
-                "underline" => Handling::wrap("<u>", "</u>"),
-                "strikethrough" => Handling::wrap("<s>", "</s>"),
-                _ => return error(tag, "expected one of bold|italic|underline|strikethrough"),
-            })
-        });
-        r.register("Literal", |tag, _| {
-            Ok(Handling::wrap(format!("<code{}>", processor_attr(tag)), "</code>"))
-        });
-        r.register("LiteralBlock", |tag, _| {
-            Ok(Handling::wrap(
-                format!("<pre><code{}>", processor_attr(tag)),
-                "</code></pre>\n",
-            ))
-        });
-        r.register("Link", |tag, _| match tag.params.as_slice() {
-            [Param::Str(url)] if is_safe_url(url) => {
-                Ok(Handling::wrap(format!("<a href=\"{}\">", escape(url)), "</a>"))
-            }
-            [Param::Str(_)] => error(tag, "only http, https, mailto and relative URLs are allowed"),
-            _ => error(tag, "expected a single URL string parameter"),
-        });
-        // Lists have a single representation: every item states its own marker.
-        r.register("List", wrap("<ul class=\"list\">\n", "</ul>\n"));
-        r.register("Item", |tag, context| {
-            if context.parent != Some("List") {
-                return error(tag, "an item must be directly inside a %List");
-            }
-            match tag.params.as_slice() {
-                [Param::Str(marker)] => Ok(Handling::wrap(
-                    format!("<li><span class=\"marker\">{})</span> ", escape(marker)),
-                    "</li>\n",
-                )),
-                _ => error(tag, "expected a single marker string parameter"),
-            }
-        });
-        r
-    }
-}
-
-fn processor_attr(tag: &Tag) -> String {
-    match tag.params.first() {
-        Some(Param::Symbol(name)) | Some(Param::Str(name)) => {
-            format!(" data-processor=\"{}\"", escape(name))
-        }
-        _ => String::new(),
-    }
-}
-
-fn is_safe_url(url: &str) -> bool {
-    match url.find([':', '/', '?', '#']) {
-        Some(i) if url[i..].starts_with(':') => {
-            matches!(url[..i].to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
-        }
-        _ => true,
-    }
+    Ok(balance.finish()?)
 }
 
 /// Escape text for HTML, without copying when there is nothing to escape.
@@ -267,24 +147,20 @@ pub fn escape(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Render events to an HTML fragment with the default processors.
-pub fn render<'a, W: io::Write>(
-    events: impl IntoIterator<Item = Event<'a>>,
-    out: &mut W,
-) -> Result<(), RenderError> {
-    Registry::html().render(events, out)
-}
-
 /// Render events to an HTML fragment held in memory.
-pub fn to_string<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<String, RenderError> {
+pub fn to_string<'a>(
+    events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
+) -> Result<String, RenderError> {
     let mut out = Vec::new();
-    render(events, &mut out)?;
+    render(events, language, &mut out)?;
     Ok(String::from_utf8(out).expect("rendered HTML is UTF-8"))
 }
 
 /// Render events to a complete, minimally styled HTML page.
 pub fn render_page<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
     title: &str,
     out: &mut W,
 ) -> Result<(), RenderError> {
@@ -309,7 +185,7 @@ pub fn render_page<'a, W: io::Write>(
 "#,
         escape(title)
     )?;
-    render(events, out)?;
+    render(events, language, out)?;
     out.write_all(b"</body>\n</html>\n")?;
     Ok(())
 }

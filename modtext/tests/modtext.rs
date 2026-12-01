@@ -1,21 +1,40 @@
 use modtext::html::{self, Handling};
-use modtext::{ir, longform, Diagnostics, Doc, Event, Param, Parser, StreamError};
+use modtext::module::{LanguageError, Sugar};
+use modtext::{ir, longform, standard, Diagnostics, Doc, Event, Language, Module, Param, Parser};
+use modtext::{Processor, StreamError};
 use std::borrow::Cow;
 
-/// The problems in a document, as `line:column: message`.
+fn lang() -> &'static Language {
+    Language::standard()
+}
+
+/// The problems reported, as `line:column: message`.
 fn problems(src: &str, diagnostics: &Diagnostics) -> Vec<String> {
     let lines = modtext::diagnostics::Lines::new(src);
     let found = diagnostics.take();
     found
         .iter()
-        .map(|d| d.display("", Some(&lines)).replacen(": error", "", 1)[1..].to_string())
+        .map(|d| match d.span {
+            Some(span) => {
+                let (line, column) = lines.line_and_column(span.start);
+                format!("{line}:{column}: {}", d.message)
+            }
+            None => d.message.clone(),
+        })
         .collect()
+}
+
+/// The problems in a document.
+fn check(src: &str) -> Vec<String> {
+    let diagnostics = Diagnostics::new();
+    lang().parse(src, &diagnostics).for_each(drop);
+    problems(src, &diagnostics)
 }
 
 /// Render a document, returning its HTML and its problems.
 fn render(src: &str) -> (String, Vec<String>) {
     let diagnostics = Diagnostics::new();
-    let out = html::to_string(Parser::new(src, &diagnostics)).unwrap();
+    let out = html::to_string(lang().parse(src, &diagnostics), lang()).unwrap();
     (out, problems(src, &diagnostics))
 }
 
@@ -27,11 +46,11 @@ fn fragment(src: &str) -> String {
 }
 
 fn long(src: &str) -> String {
-    longform::to_string(Parser::new(src, &Diagnostics::new())).unwrap()
+    longform::to_string(lang().parse(src, &Diagnostics::new()), lang()).unwrap()
 }
 
 fn compile(src: &str) -> Vec<u8> {
-    ir::build(Parser::new(src, &Diagnostics::new())).unwrap()
+    ir::build(lang().parse(src, &Diagnostics::new())).unwrap()
 }
 
 /// Source, long form and IR must all describe the same document.
@@ -41,12 +60,12 @@ fn assert_round_trips(src: &str) {
     assert_eq!(long(&expanded), expanded, "long form is not stable");
     assert!(compile(&expanded) == compiled, "long form changed the document");
     let diagnostics = Diagnostics::new();
-    Parser::new(&expanded, &diagnostics).for_each(drop);
+    Parser::new(&expanded, lang(), &diagnostics).for_each(drop);
     assert!(diagnostics.is_empty(), "long form has problems: {:?}", problems(&expanded, &diagnostics));
 
     let doc = Doc::from_bytes(&compiled).unwrap();
     assert!(ir::build(doc.events()).unwrap() == compiled, "IR did not round trip");
-    assert_eq!(longform::to_string(doc.events()).unwrap(), expanded);
+    assert_eq!(longform::to_string(doc.events(), lang()).unwrap(), expanded);
 }
 
 #[test]
@@ -193,7 +212,7 @@ fn nesting_too_deeply_is_an_error() {
 fn parameters() {
     let src = "%Thing[sym, \"a \\\"string\\\"\", -3, 1.5]{x}";
     let diagnostics = Diagnostics::new();
-    let params = Parser::new(src, &diagnostics)
+    let params = Parser::new(src, lang(), &diagnostics)
         .find_map(|event| match event {
             Event::Start(tag) if tag.processor == "Thing" => Some(tag.params),
             _ => None,
@@ -213,41 +232,114 @@ fn parameters() {
 }
 
 #[test]
-fn render_errors_name_the_processor() {
-    let diagnostics = Diagnostics::new();
-    let err = html::to_string(Parser::new("%Style[wobbly]{x}", &diagnostics)).unwrap_err();
+fn misused_processors_are_reported_where_they_are_written() {
     assert_eq!(
-        err.to_string(),
-        "%Style: expected one of bold|italic|underline|strikethrough"
+        check("a %Style[wobbly]{x}"),
+        ["1:3: `%Style` expects one of bold|italic|underline|strikethrough"]
     );
-    let err = html::to_string(Parser::new("%Nope{x}", &diagnostics)).unwrap_err();
-    assert_eq!(err.to_string(), "%Nope: no processor registered with this name");
+    assert_eq!(check("%Nope{x}"), ["1:1: `%Nope` is not a known processor"]);
+    assert_eq!(
+        check("\n%Heading[7]{x}"),
+        ["2:1: `%Heading` expects a whole number from 1 to 6"]
+    );
+    assert_eq!(
+        check("%Link[\"javascript:alert(1)\"]{x}"),
+        ["1:1: `%Link` expects an http, https, mailto or relative address in a string"]
+    );
+    assert_eq!(check("%Quote[loud]{x}"), ["1:1: `%Quote` expects no parameters"]);
+    assert_eq!(
+        check("%Item[\"1\"]{stray}"),
+        ["1:1: `%Item` may only appear directly inside `%List`"]
+    );
+    assert_eq!(
+        check("%List{stray}"),
+        ["1:1: text is not allowed directly inside `%List`"]
+    );
+    assert_eq!(check("%Literal[sh]{ls} and %LiteralBlock{x}"), [] as [&str; 0]);
 }
 
 #[test]
-fn custom_processors_can_be_registered() {
-    let mut registry = html::Registry::html();
-    registry.register("Aside", |_, _| Ok(Handling::wrap("<aside>", "</aside>")));
-    let mut out = Vec::new();
+fn a_stored_document_is_checked_too() {
+    let compiled = compile("%Nope{x}");
+    let doc = Doc::from_bytes(&compiled).unwrap();
     let diagnostics = Diagnostics::new();
-    registry
-        .render(Parser::new("say %Aside{ok}", &diagnostics), &mut out)
-        .unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), "<p>say <aside>ok</aside></p>\n");
+    lang().check(doc.events(), &diagnostics).for_each(drop);
+    assert_eq!(problems("", &diagnostics), ["`%Nope` is not a known processor"]);
+    // Rendering what the language does not know is refused rather than guessed at.
+    let err = html::to_string(doc.events(), lang()).unwrap_err();
+    assert_eq!(err.to_string(), "%Nope is not a known processor");
+}
+
+#[test]
+fn a_module_adds_processors_and_their_shorthand_to_the_language() {
+    let extras = Module::new("extras")
+        .with(
+            Processor::inline("Sup")
+                .sugar(Sugar::Delimiter { symbol: '^', params: vec![] })
+                .html(|_, _| Ok(Handling::wrap("<sup>", "</sup>"))),
+        )
+        .with(Processor::block("Aside").html(|_, _| Ok(Handling::wrap("<aside>", "</aside>\n"))));
+    let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
+
+    let src = "the 2 ^nd^ of *May*\n\n%Aside{a note}";
+    let diagnostics = Diagnostics::new();
+    let out = html::to_string(language.parse(src, &diagnostics), &language).unwrap();
+    assert_eq!(out, "<p>the 2 <sup>nd</sup> of <strong>May</strong></p>\n<aside>a note</aside>\n");
+    assert!(diagnostics.is_empty());
+    assert_eq!(
+        longform::to_string(language.parse(src, &diagnostics), &language).unwrap(),
+        "%Paragraph{the 2 %Sup{nd} of %Style[bold]{May}}\n\n%Aside{a note}\n"
+    );
+
+    // The standard language has neither, and says so.
+    assert_eq!(
+        check(src),
+        ["3:1: `%Aside` is not a known processor"],
+        "and `^` is plain text"
+    );
+}
+
+#[test]
+fn shorthand_exists_only_if_a_module_provides_it() {
+    let plain = Language::new([standard::document(), standard::literals()]).unwrap();
+    let diagnostics = Diagnostics::new();
+    let out = html::to_string(plain.parse("no *styles* here\n1) or lists", &diagnostics), &plain);
+    assert_eq!(out.unwrap(), "<p>no *styles* here\n1) or lists</p>\n");
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn modules_which_disagree_cannot_form_a_language() {
+    let clash = |processor| Language::new(standard::modules().into_iter().chain([Module::new("x").with(processor)])).err();
+    let star = Sugar::Delimiter { symbol: '*', params: vec![] };
+    assert_eq!(
+        clash(Processor::inline("Strong").sugar(star)),
+        Some(LanguageError::SugarConflict("the symbol `*`".into()))
+    );
+    assert_eq!(
+        clash(Processor::inline("Style")),
+        Some(LanguageError::DuplicateProcessor("Style".into()))
+    );
+    let percent = Sugar::Delimiter { symbol: '%', params: vec![] };
+    assert_eq!(
+        clash(Processor::inline("Percent").sugar(percent)),
+        Some(LanguageError::InvalidSymbol('%'))
+    );
+    assert_eq!(Language::new([standard::styles()]).err(), Some(LanguageError::NoDocument));
 }
 
 #[test]
 fn the_parser_is_lazy_borrows_its_text_and_records_where_blocks_are() {
     let src = "# One\n\nfirst *paragraph*\n\nsecond \\* paragraph\n\n```\ncode\n```\n";
     let diagnostics = Diagnostics::new();
-    let mut parser = Parser::new(src, &diagnostics);
+    let mut parser = Parser::new(src, lang(), &diagnostics);
     assert!(matches!(parser.next(), Some(Event::Start(tag)) if tag.processor == "Document"));
     assert!(matches!(parser.next(), Some(Event::Start(tag)) if tag.processor == "Heading"));
     assert_eq!(parser.next(), Some(Event::Text("One".into())));
 
     let mut depth = 0i32;
     let mut written = Vec::new();
-    for event in Parser::new(src, &diagnostics) {
+    for event in Parser::new(src, lang(), &diagnostics) {
         match event {
             Event::Start(tag) => {
                 depth += 1;
@@ -279,8 +371,8 @@ fn every_sink_rejects_malformed_streams_the_same_way() {
     ];
     for (events, expected) in cases {
         assert_eq!(ir::build(events.clone()), Err(expected), "{events:?}");
-        assert_eq!(longform::to_string(events.clone()), Err(expected), "{events:?}");
-        match html::to_string(events.clone()) {
+        assert_eq!(longform::to_string(events.clone(), lang()), Err(expected), "{events:?}");
+        match html::to_string(events.clone(), lang()) {
             Err(html::RenderError::Stream(error)) => assert_eq!(error, expected, "{events:?}"),
             other => panic!("{events:?}: {other:?}"),
         }

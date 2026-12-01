@@ -5,7 +5,7 @@
 //! implied: its children are printed as the top-level blocks of the output.
 
 use crate::event::{Balance, Event, Param, StreamError, Tag};
-use crate::parser::{style_name, Syntax};
+use crate::module::{Body, Language};
 use std::fmt;
 use std::io;
 
@@ -45,17 +45,10 @@ struct Frame {
     children: usize,
 }
 
-/// Write events as long-form %Text using the default syntax.
+/// Write events as long-form %Text in the given language.
 pub fn write<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
-    out: &mut W,
-) -> Result<(), Error> {
-    write_with(events, Syntax::standard(), out)
-}
-
-pub fn write_with<'a, W: io::Write>(
-    events: impl IntoIterator<Item = Event<'a>>,
-    syntax: &Syntax,
+    language: &Language,
     out: &mut W,
 ) -> Result<(), Error> {
     let mut balance = Balance::default();
@@ -87,8 +80,8 @@ pub fn write_with<'a, W: io::Write>(
                     out.write_all(buffer.as_bytes())?;
                 }
                 stack.push(Frame {
-                    raw: syntax.raw.contains(tag.processor.as_ref()),
-                    container: syntax.containers.contains(tag.processor.as_ref()),
+                    raw: language.body(&tag.processor) == Body::Raw,
+                    container: language.body(&tag.processor) == Body::Blocks,
                     children: 0,
                 });
                 previous = None;
@@ -107,7 +100,7 @@ pub fn write_with<'a, W: io::Write>(
                         buffer.push(c);
                     }
                 } else {
-                    write_text(&text, &mut previous, &mut buffer);
+                    write_text(&text, language, &mut previous, &mut buffer);
                 }
                 out.write_all(buffer.as_bytes())?;
             }
@@ -130,9 +123,12 @@ pub fn write_with<'a, W: io::Write>(
     Ok(balance.finish()?)
 }
 
-pub fn to_string<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<String, StreamError> {
+pub fn to_string<'a>(
+    events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
+) -> Result<String, StreamError> {
     let mut out = Vec::new();
-    match write(events, &mut out) {
+    match write(events, language, &mut out) {
         Ok(()) => Ok(String::from_utf8(out).expect("long form is UTF-8")),
         Err(Error::Stream(e)) => Err(e),
         Err(Error::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
@@ -171,12 +167,14 @@ fn write_tag(tag: &Tag, out: &mut String) {
 
 /// Write text so that the parser reads every character back literally.  Style symbols are only
 /// escaped where they could otherwise open a style.
-fn write_text(text: &str, previous: &mut Option<char>, out: &mut String) {
+fn write_text(text: &str, language: &Language, previous: &mut Option<char>, out: &mut String) {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         let escape = match c {
-            '\\' | '%' | '{' | '}' | '`' => true,
-            _ if style_name(c).is_some() => {
+            '\\' | '%' | '{' | '}' => true,
+            _ if !c.is_ascii() => false,
+            _ if language.verbatim().is_some_and(|(symbol, _)| symbol == c as u8) => true,
+            _ if language.delimiter(c as u8).is_some() => {
                 let before_ok = previous.is_none_or(|p| !p.is_alphanumeric());
                 before_ok && chars.peek().is_none_or(|n| !n.is_whitespace())
             }

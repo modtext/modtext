@@ -10,50 +10,11 @@
 use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Span};
 use std::borrow::Cow;
-use std::collections::{HashSet, VecDeque};
-use std::sync::OnceLock;
-
-/// Which processors get special treatment while parsing.
-pub struct Syntax {
-    /// Processors whose body is taken verbatim instead of being parsed for markup.
-    pub raw: HashSet<String>,
-    /// Processors which stay inside a paragraph even when they start a line.
-    pub inline: HashSet<String>,
-    /// Processors whose whitespace-only text children are dropped.
-    pub containers: HashSet<String>,
-}
-
-impl Default for Syntax {
-    fn default() -> Self {
-        let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect();
-        Syntax {
-            raw: set(&["Comment", "Literal", "LiteralBlock", "escape"]),
-            inline: set(&["Style", "Literal", "Link", "escape"]),
-            containers: set(&["Document", "List"]),
-        }
-    }
-}
-
-impl Syntax {
-    /// The shared default syntax.
-    pub fn standard() -> &'static Syntax {
-        static STANDARD: OnceLock<Syntax> = OnceLock::new();
-        STANDARD.get_or_init(Syntax::default)
-    }
-}
+use crate::module::{Body, Language, Level};
+use std::collections::VecDeque;
 
 /// How deeply blocks and styles may nest.
 pub const MAX_NESTING: usize = 128;
-
-pub fn style_name(c: char) -> Option<&'static str> {
-    match c {
-        '*' => Some("bold"),
-        '/' => Some("italic"),
-        '_' => Some("underline"),
-        '~' => Some("strikethrough"),
-        _ => None,
-    }
-}
 
 enum State {
     Start,
@@ -64,7 +25,7 @@ enum State {
 /// Iterates the events of a document: a `Document` block containing everything in the source.
 pub struct Parser<'a> {
     src: &'a str,
-    syntax: &'a Syntax,
+    language: &'a Language,
     diagnostics: &'a Diagnostics,
     /// Byte offset of the next unread text.
     pos: usize,
@@ -76,14 +37,10 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(src: &'a str, diagnostics: &'a Diagnostics) -> Self {
-        Self::with_syntax(src, Syntax::standard(), diagnostics)
-    }
-
-    pub fn with_syntax(src: &'a str, syntax: &'a Syntax, diagnostics: &'a Diagnostics) -> Self {
+    pub fn new(src: &'a str, language: &'a Language, diagnostics: &'a Diagnostics) -> Self {
         Parser {
             src,
-            syntax,
+            language,
             diagnostics,
             pos: 0,
             mid_line: false,
@@ -95,32 +52,35 @@ impl<'a> Parser<'a> {
     /// Parse the next top-level block into the queue.  Returns false at the end of the source.
     fn next_block(&mut self) -> bool {
         let src = self.src;
+        let language = self.language;
         let mid_line = std::mem::take(&mut self.mid_line);
-        while !mid_line {
-            if self.pos >= src.len() {
-                return false;
+        if !mid_line {
+            loop {
+                if self.pos >= src.len() {
+                    return false;
+                }
+                let (line, next) = line_at(src, self.pos);
+                if !line.trim().is_empty() {
+                    break;
+                }
+                self.pos = next;
             }
-            let (line, next) = line_at(src, self.pos);
-            if !line.trim().is_empty() {
-                break;
-            }
-            self.pos = next;
         }
         let start = self.pos;
         let (line, next) = line_at(src, start);
         let line_span = Span::new(start, start + line.len());
-        let mut p = Inline::new(src, self.syntax, self.diagnostics);
+        let mut p = Inline::new(src, language, self.diagnostics);
 
         if mid_line {
             self.paragraph(&mut p, start);
-        } else if let Some(info) = line.strip_prefix("```") {
+        } else if let Some((info, fence, name)) = fenced(language, line) {
             let mut content_end = src.len();
             let mut cursor = next;
             let mut closed = false;
             self.pos = src.len();
             while cursor < src.len() {
                 let (l, n) = line_at(src, cursor);
-                if l.trim_end() == "```" {
+                if l.trim_end() == fence {
                     content_end = cursor;
                     self.pos = n;
                     closed = true;
@@ -142,21 +102,20 @@ impl<'a> Parser<'a> {
                 _ => vec![Param::Str(Cow::Borrowed(info))],
             };
             let span = Span::new(start, self.pos);
-            p.out.push(Event::start("LiteralBlock", params, span));
+            p.out.push(Event::start(name, params, span));
             if !content.is_empty() {
                 p.out.push(Event::Text(Cow::Borrowed(content)));
             }
             p.out.push(Event::End);
-        } else if let Some((level, text)) = heading(line) {
+        } else if let Some((level, text, name)) = prefixed(language, line) {
             let params = vec![Param::Int(level as i64)];
-            p.out.push(Event::start("Heading", params, line_span));
+            p.out.push(Event::start(name, params, line_span));
             let at = offset(src, text);
             p.run(at, at + text.len(), 1);
             p.out.push(Event::End);
             self.pos = next;
-        } else if let Some(text) = line.strip_prefix(';') {
-            let text = text.strip_prefix(' ').unwrap_or(text);
-            p.out.push(Event::start("Comment", vec![], line_span));
+        } else if let Some((text, name)) = line_block(language, line) {
+            p.out.push(Event::start(name, vec![], line_span));
             if !text.is_empty() {
                 p.out.push(Event::Text(Cow::Borrowed(text)));
             }
@@ -164,9 +123,11 @@ impl<'a> Parser<'a> {
             self.pos = next;
         } else if self.standalone_block(&mut p, start) {
             // A block standing outside any paragraph, e.g. a multi-line `%Comment{ ... }`.
-        } else if let Some((marker, rest)) = list_marker(line) {
+        } else if let Some(((marker, rest), (list_name, item_name))) =
+            list_marker(line).zip(language.list())
+        {
             let list = p.out.len();
-            p.out.push(Event::start("List", vec![], line_span));
+            p.out.push(Event::start(list_name, vec![], line_span));
             let mut marker = marker;
             let mut item_line = start;
             let mut item_start = offset(src, rest);
@@ -174,12 +135,12 @@ impl<'a> Parser<'a> {
             let mut cursor = next;
             while cursor < src.len() {
                 let (l, n) = line_at(src, cursor);
-                if !continues(l) {
+                if !continues(self.language, l) {
                     break;
                 }
                 if let Some((next_marker, rest)) = list_marker(l) {
                     let marker = std::mem::replace(&mut marker, next_marker);
-                    p.item(marker, item_line, item_start, item_end);
+                    p.item(item_name, marker, item_line, item_start, item_end);
                     item_line = cursor;
                     item_start = offset(src, rest);
                     item_end = item_start + rest.len();
@@ -188,7 +149,7 @@ impl<'a> Parser<'a> {
                 }
                 cursor = n;
             }
-            p.item(marker, item_line, item_start, item_end);
+            p.item(item_name, marker, item_line, item_start, item_end);
             p.out.push(Event::End);
             p.set_span(list, Span::new(start, item_end));
             self.pos = cursor;
@@ -208,7 +169,7 @@ impl<'a> Parser<'a> {
         let mut cursor = next;
         while cursor < src.len() {
             let (l, n) = line_at(src, cursor);
-            if !continues(l) {
+            if !continues(self.language, l) {
                 break;
             }
             end = cursor + l.trim_end().len();
@@ -218,9 +179,14 @@ impl<'a> Parser<'a> {
         if first >= end {
             return;
         }
-        p.out.push(Event::start("Paragraph", vec![], Span::new(first, end)));
-        p.run(first, end, 1);
-        p.out.push(Event::End);
+        match self.language.paragraph() {
+            Some(name) => {
+                p.out.push(Event::start(name, vec![], Span::new(first, end)));
+                p.run(first, end, 1);
+                p.out.push(Event::End);
+            }
+            None => p.run(first, end, 0),
+        }
     }
 
     /// A line beginning with a block stands alone unless the block's processor is inline.
@@ -235,7 +201,7 @@ impl<'a> Parser<'a> {
         let name = &rest[..name_end];
         if !is_ident(name)
             || !rest[name_end..].starts_with(['[', '{'])
-            || self.syntax.inline.contains(name)
+            || self.language.level(name) == Level::Inline
         {
             return false;
         }
@@ -273,7 +239,7 @@ impl<'a> Iterator for Parser<'a> {
                 State::Start => {
                     self.state = State::Body;
                     let span = Span::new(0, self.src.len());
-                    return Some(Event::start("Document", vec![], span));
+                    return Some(Event::start(self.language.document(), vec![], span));
                 }
                 State::Body => {
                     if !self.next_block() {
@@ -299,19 +265,33 @@ fn offset(src: &str, part: &str) -> usize {
     part.as_ptr() as usize - src.as_ptr() as usize
 }
 
-fn heading(line: &str) -> Option<(usize, &str)> {
-    let level = line.bytes().take_while(|&b| b == b'#').count();
-    let rest = &line[level..];
-    ((1..=6).contains(&level) && rest.starts_with(' ')).then(|| (level, rest.trim()))
+/// A fenced block's opening line: what follows the fence, the fence, and the processor.
+fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'static str, &'a str)> {
+    let (fence, name) = language.fence()?;
+    Some((line.strip_prefix(fence)?, fence, name))
 }
 
-fn starts_construct(line: &str) -> bool {
-    line.starts_with("```") || line.starts_with(';') || heading(line).is_some()
+/// A line with a counted prefix: the count, the text after it, and the processor.
+fn prefixed<'a>(language: &'a Language, line: &'a str) -> Option<(usize, &'a str, &'a str)> {
+    let (symbol, max, name) = language.prefix()?;
+    let level = line.bytes().take_while(|&b| b == symbol).count();
+    let rest = &line[level..];
+    ((1..=max).contains(&level) && rest.starts_with(' ')).then(|| (level, rest.trim(), name))
+}
+
+/// A line which is a block by its first symbol: the rest of the line, and the processor.
+fn line_block<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'a str)> {
+    let (symbol, name) = language.line()?;
+    let text = line.strip_prefix(symbol as char)?;
+    Some((text.strip_prefix(' ').unwrap_or(text), name))
 }
 
 /// Whether a line carries on the paragraph or list before it.
-fn continues(line: &str) -> bool {
-    !line.trim().is_empty() && !starts_construct(line)
+fn continues(language: &Language, line: &str) -> bool {
+    !line.trim().is_empty()
+        && fenced(language, line).is_none()
+        && prefixed(language, line).is_none()
+        && line_block(language, line).is_none()
 }
 
 fn is_ident(s: &str) -> bool {
@@ -363,10 +343,6 @@ enum End {
     Brace,
 }
 
-fn is_special(b: u8) -> bool {
-    matches!(b, b'\\' | b'{' | b'}' | b'`' | b'%' | b'*' | b'/' | b'_' | b'~')
-}
-
 /// A style symbol which may yet turn out to open a style.
 struct Opener {
     symbol: u8,
@@ -378,7 +354,7 @@ struct Opener {
 /// Parses inline markup within `src[pos..limit]`, appending events to `out`.
 struct Inline<'a> {
     src: &'a str,
-    syntax: &'a Syntax,
+    language: &'a Language,
     diagnostics: &'a Diagnostics,
     pos: usize,
     limit: usize,
@@ -392,10 +368,10 @@ struct Inline<'a> {
 }
 
 impl<'a> Inline<'a> {
-    fn new(src: &'a str, syntax: &'a Syntax, diagnostics: &'a Diagnostics) -> Self {
+    fn new(src: &'a str, language: &'a Language, diagnostics: &'a Diagnostics) -> Self {
         Inline {
             src,
-            syntax,
+            language,
             diagnostics,
             pos: 0,
             limit: 0,
@@ -416,9 +392,9 @@ impl<'a> Inline<'a> {
         self.nodes(End::Limit);
     }
 
-    fn item(&mut self, marker: Cow<'a, str>, line: usize, start: usize, end: usize) {
+    fn item(&mut self, name: &'a str, marker: Cow<'a, str>, line: usize, start: usize, end: usize) {
         let params = vec![Param::Str(marker)];
-        self.out.push(Event::start("Item", params, Span::new(line, end)));
+        self.out.push(Event::start(name, params, Span::new(line, end)));
         self.run(start, end, 2);
         self.out.push(Event::End);
     }
@@ -489,6 +465,7 @@ impl<'a> Inline<'a> {
     }
 
     fn scan(&mut self, end: End, scope: usize) -> bool {
+        let language = self.language;
         let mut open_braces = 0usize;
         loop {
             let Some(c) = self.byte(self.pos) else {
@@ -512,21 +489,21 @@ impl<'a> Inline<'a> {
                     self.pos += 1;
                     return true;
                 }
-                b'`' => {
-                    let close = self.src[at + 1..self.limit].find('`');
-                    if let Some(length) = close.filter(|&length| length > 0) {
-                        self.literal(at, at + 1 + length);
-                        self.pos = at + 2 + length;
-                        continue;
-                    }
-                }
                 b'%' => {
                     if self.block() {
                         continue;
                     }
                     self.pos = at;
                 }
-                _ if style_name(c as char).is_some() => {
+                _ if language.verbatim().is_some_and(|(symbol, _)| symbol == c) => {
+                    let close = self.src[at + 1..self.limit].find(c as char);
+                    if let Some(length) = close.filter(|&length| length > 0) {
+                        self.literal(at, at + 1 + length);
+                        self.pos = at + 2 + length;
+                        continue;
+                    }
+                }
+                _ if language.delimiter(c).is_some() => {
                     let opener = if self.is_closer() {
                         (scope..self.open.len())
                             .rev()
@@ -538,9 +515,9 @@ impl<'a> Inline<'a> {
                         // Anything opened inside and still pending stays plain text.
                         let Opener { event, at: opened, .. } = self.open[index];
                         self.open.truncate(index);
-                        let kind = Param::Symbol(Cow::Borrowed(style_name(c as char).unwrap()));
+                        let (name, params) = language.delimiter(c).unwrap();
                         let span = Span::new(opened, at + 1);
-                        self.out[event] = Event::start("Style", vec![kind], span);
+                        self.out[event] = Event::start(name, params.to_vec(), span);
                         self.out.push(Event::End);
                         self.pos = at + 1;
                         continue;
@@ -560,7 +537,7 @@ impl<'a> Inline<'a> {
                     // Plain text: take everything up to the next significant byte at once.
                     let bytes = self.src.as_bytes();
                     let mut stop = at + 1;
-                    while stop < self.limit && !is_special(bytes[stop]) {
+                    while stop < self.limit && !language.is_special(bytes[stop]) {
                         stop += 1;
                     }
                     self.text(at, stop);
@@ -616,7 +593,7 @@ impl<'a> Inline<'a> {
         if self.byte(self.pos) == Some(b'{') {
             self.pos += 1;
             let body = self.pos;
-            let closed = if self.syntax.raw.contains(name) {
+            let closed = if self.language.body(name) == Body::Raw {
                 self.raw_body()
             } else {
                 self.depth += 1;
@@ -628,7 +605,7 @@ impl<'a> Inline<'a> {
                 self.report(origin, body, format!("`%{name}{{` is never closed"));
             }
         }
-        if self.syntax.containers.contains(name) {
+        if self.language.body(name) == Body::Blocks {
             let mut depth = 0usize;
             let body: Vec<_> = self.out.drain(children..).collect();
             for event in body {
@@ -753,6 +730,9 @@ impl<'a> Inline<'a> {
     /// `` `text` `` or `` `[processor] text` ``, given the offsets of the two backticks.
     fn literal(&mut self, open: usize, close: usize) {
         let src = self.src;
+        let Some((_, processor)) = self.language.verbatim() else {
+            return;
+        };
         let span = Span::new(open, close + 1);
         let content = &src[open + 1..close];
         let named = content
@@ -762,11 +742,11 @@ impl<'a> Inline<'a> {
         match named {
             Some((name, text)) => {
                 let name = Param::Symbol(Cow::Borrowed(name));
-                self.out.push(Event::start("Literal", vec![name], span));
+                self.out.push(Event::start(processor, vec![name], span));
                 self.out.push(Event::Text(Cow::Borrowed(text)));
             }
             None => {
-                self.out.push(Event::start("Literal", vec![], span));
+                self.out.push(Event::start(processor, vec![], span));
                 self.out.push(Event::Text(Cow::Borrowed(content)));
             }
         }
