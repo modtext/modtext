@@ -8,6 +8,9 @@ repository.workspace = true
 readme = "../.github/README.md"
 keywords = ["markup", "markdown", "text", "parser"]
 categories = ["text-processing", "command-line-utilities"]
+# The tests read the project's own documents and editor files, which a package does not hold,
+# and the example is a sketch from before the library had a builder.
+exclude = ["tests/", "examples/"]
 
 [dependencies]
 flatbuffers = { workspace = true }

@@ -187,6 +187,7 @@ fn each_markdown_readme_is_its_readme_written_as_markdown() {
             "editors/tree-sitter-modtext/README.mt",
             "editors/tree-sitter-modtext/README.md",
         ),
+        ("schema/README.mt", "schema/README.md"),
     ];
     for (source, projection) in readmes {
         let written = modtext(&["markdown", &format!("{root}/{source}")], "");
