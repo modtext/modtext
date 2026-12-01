@@ -184,18 +184,26 @@ def write_release_status(packages):
         print(f"{name} {entry['version']}: {entry['status']}", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+# Publishing cannot be undone, so it is never what happens by default or by a short flag.
+PUBLISH_FLAG = "--i-know-what-i-am-doing"
+
+
+def main(argv=None):
+    # No abbreviations: the flag which publishes has to be typed out.
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--status", action="store_true", help="verify registry status and record it in scripts/release-status.json; no publishing")
     modes.add_argument("--plan", action="store_true", help="print local plan without network or mutation")
-    modes.add_argument("--dry-run", action="store_true", help="verify registry and actual archives; no publishing or tags")
+    modes.add_argument("--dry-run", action="store_true",
+                       help="verify registry and actual archives; no publishing or tags (the default)")
+    modes.add_argument(PUBLISH_FLAG, dest="publish", action="store_true",
+                       help="publish to crates.io and tag; this cannot be undone")
     parser.add_argument("--crate", action="append", default=[])
     parser.add_argument("--exclude", action="append", default=[])
     parser.add_argument("--skip-gates", action="store_true", help="use only after gates passed for this exact tree")
     parser.add_argument("--propagation-delay", type=int, default=120,
                         help="maximum seconds to wait for each published version (default 120)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.propagation_delay < 1:
         parser.error("--propagation-delay must be positive")
     metadata = json.loads(run("cargo", "metadata", "--locked", "--offline", "--no-deps",
@@ -208,7 +216,8 @@ def main():
     if args.status:
         write_release_status(packages)
         return
-    if not args.dry_run:
+    dry_run = not args.publish
+    if not dry_run:
         if run("git", "status", "--porcelain", capture=True).strip():
             raise ValueError("publishing requires a clean working tree")
         if run("git", "branch", "--show-current", capture=True).strip() != "main":
@@ -239,9 +248,10 @@ def main():
         pending.append((package, tag, tagged.returncode == 0))
     if not args.skip_gates:
         run(str(ROOT / "scripts/check-release.sh"))
-    if args.dry_run:
+    if dry_run:
         print("Dry run complete: registry checked and release gates passed. Nothing published or tagged."
               if not args.skip_gates else "Registry preflight complete; gates explicitly skipped. Nothing published or tagged.")
+        print(f"To publish, run again with {PUBLISH_FLAG}.")
         return
     verify_source(head)
     for package, tag, tag_exists in pending:

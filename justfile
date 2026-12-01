@@ -49,14 +49,12 @@ release-check:
 release-plan *args:
     ./scripts/release.sh --plan "$@"
 
-# Check the registry and run every check.  Publishes and tags nothing.
-release-dry-run *args:
-    ./scripts/release.sh --dry-run "$@"
 
 # Ask the registry what is published, and record it.
 release-status *args:
     ./scripts/release.sh --status "$@"
 
-# Publish to crates.io and tag each crate.  This cannot be undone.
+# Check the registry and run every check, publishing nothing.  To publish and tag, which cannot
+# be undone: just release --i-know-what-i-am-doing
 release *args:
     ./scripts/release.sh "$@"

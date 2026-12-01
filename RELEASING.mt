@@ -24,15 +24,16 @@ own, and the one `modtext` asks of `modtext-schema`.
 ```sh
 just release-prepare
 just release-plan
-just release-dry-run
+just release
 ```
 
 -) `release-prepare` fetches what the checks depend on.  It is the only one of
 the three which may use the network to fetch code.
 -) `release-plan` lists what would be published, in the order it would be.  It
 reads nothing from the network and changes nothing.
--) `release-dry-run` asks the registry which of those versions exist already,
-then runs every check.  It publishes and tags nothing.
+-) `release` asks the registry which of those versions exist already, then runs
+every check.  On its own it publishes and tags nothing, and says so when it is
+done.
 
 The checks are `scripts/check-release.sh`, which is also what CI runs:
 
@@ -51,8 +52,11 @@ would.
 ## Publishing
 
 ```sh
-just release
+just release --i-know-what-i-am-doing
 ```
+
+Publishing is never what happens by default.  It takes that flag, spelled out
+in full: no shorter form of it is accepted.
 
 This needs a clean working tree on `main`, and uses the registry credentials
 Cargo is configured with.  It runs the checks again, then for each crate in

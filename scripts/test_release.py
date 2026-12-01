@@ -101,5 +101,57 @@ class RegistryTests(unittest.TestCase):
         self.assertGreater(release.rate_limit_delay(dated), 0)
 
 
+class PublishingTests(unittest.TestCase):
+    """Drives main with everything which touches the world replaced."""
+
+    def drive(self, *argv):
+        schema = package("modtext-schema")
+        published, gates = [], []
+
+        def run(*args, capture=False):
+            if args[:2] == ("cargo", "metadata"):
+                return release.json.dumps(metadata(schema))
+            if args[:2] == ("git", "status"):
+                return ""
+            if args[:2] == ("git", "branch"):
+                return "main\n"
+            if args[:2] == ("git", "rev-parse"):
+                return "abc123\n"
+            if args[0].endswith("check-release.sh"):
+                gates.append(args)
+                return ""
+            return ""
+
+        with patch.object(release, "run", run), \
+                patch.object(release, "registry_versions", lambda name: {}), \
+                patch.object(release, "publish_with_retry", lambda name, head: published.append(name)), \
+                patch.object(release, "wait_for_version", lambda *a: None), \
+                patch.object(release, "write_release_status", lambda packages: None), \
+                patch.object(release.subprocess, "run",
+                             lambda *a, **k: release.subprocess.CompletedProcess(a, 1, "", "")), \
+                patch("builtins.print"):
+            release.main(list(argv))
+        return published, gates
+
+    def test_nothing_is_published_unless_asked_for_by_name(self):
+        for argv in ([], ["--dry-run"], ["--skip-gates"]):
+            published, _ = self.drive(*argv)
+            self.assertEqual(published, [], argv)
+
+    def test_the_default_still_runs_the_checks(self):
+        _, gates = self.drive()
+        self.assertEqual(len(gates), 1)
+
+    def test_publishing_takes_the_whole_flag(self):
+        published, gates = self.drive(release.PUBLISH_FLAG)
+        self.assertEqual(published, ["modtext-schema"])
+        self.assertEqual(len(gates), 1)
+        self.assertEqual(release.PUBLISH_FLAG, "--i-know-what-i-am-doing")
+        # No shorter spelling of it is accepted, and nor is it combined with a dry run.
+        for argv in (["--i-know"], ["--publish"], ["-y"], ["--dry-run", release.PUBLISH_FLAG]):
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                self.drive(*argv)
+
+
 if __name__ == "__main__":
     unittest.main()
