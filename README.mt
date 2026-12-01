@@ -53,7 +53,24 @@ lists.
 
 ## Blockquote
 
-TODO
+Quotations don't have a shorthand of their own yet.  A quotation goes in a
+mod-block with the Quote processor, like `%Quote{To be, or not to be.}`:
+
+%Quote{To be, or not to be.}
+
+When nothing follows the opening brace, the quotation holds whole paragraphs,
+lists, or anything else a document can, up to a line with only the closing
+brace:
+
+```
+%Quote{
+The first paragraph of the quotation.
+
+The second, and a list:
+
+-) with an item
+}
+```
 
 ## Comments
 
@@ -70,7 +87,13 @@ how you want to work.
 
 ## Literal/Processed Blocks
 
-TODO
+Text between a pair of backticks is literal: nothing inside it is markup.  A
+line of three or more backticks opens a literal block, which runs to the next
+line of at least as many backticks.
+
+Either form can name a processor to hand its text to.  If that processor takes
+literal text, the text becomes its body exactly as written.  Any other name is
+just a label, the way a language is on a code listing.
 
 `Monospace literal default processor`
 
@@ -85,7 +108,11 @@ Monospace literal default processed block
 
 ## Links
 
-TODO
+Links don't have a shorthand yet either.  A link is a mod-block with the Link
+processor.  It takes the address as its parameter, and can take a title by
+name, like `%Link["https://example.com", title="An example"]{this}`:
+
+Here is %Link["https://example.com", title="An example"]{a link}.
 
 ## Escaping text for future processing
 
