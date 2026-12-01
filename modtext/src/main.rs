@@ -1,19 +1,22 @@
 use modtext::diagnostics::Lines;
-use modtext::{html, ir, longform, Diagnostics, Doc, Event, Language};
+use modtext::{format, html, ir, longform, markdown, Diagnostics, Doc, Event, Language};
 use std::io::{BufWriter, Read, Write};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: modtext <command> <file> [-o <output>] [--fragment]
+usage: modtext <command> <file> [-o <output>] [--from <kind>] [--fragment]
 
 commands:
-  render   format the document as HTML (--fragment omits the page wrapper)
-  expand   print the document in expanded long form
-  events   print the document's event stream
-  compile  write the document as a flatbuffer IR (requires -o)
-  check    report problems in the document and write nothing
+  render    write the document as HTML (--fragment omits the page wrapper)
+  format    write the document as %Text, with shorthand
+  expand    write the document as %Text in expanded long form
+  markdown  write the document as MarkDown
+  compile   write the document as a flatbuffer IR (requires -o)
+  events    print the document's event stream
+  check     report problems in the document and write nothing
 
-<file> may be %Text source, a compiled .mtb IR, or - for source on stdin.
+<file> may be %Text source, MarkDown (.md, .markdown), a compiled IR (.mtb), or -
+for stdin.  --from mt, md or mtb says which, whatever the file is called.
 Problems are reported as file:line:column on stderr.  A document with problems
 makes the exit status 1 and nothing is written for it.";
 
@@ -34,6 +37,7 @@ fn run() -> Result<bool, String> {
     let mut input = None;
     let mut output = None;
     let mut fragment = false;
+    let mut from = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -43,6 +47,7 @@ fn run() -> Result<bool, String> {
             }
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a path")?),
             "--fragment" => fragment = true,
+            "--from" => from = Some(args.next().ok_or("--from needs mt, md or mtb")?),
             _ if command.is_none() => command = Some(arg),
             _ if input.is_none() => input = Some(arg),
             _ => return Err(format!("unexpected argument `{arg}`\n\n{USAGE}")),
@@ -51,7 +56,8 @@ fn run() -> Result<bool, String> {
     let (Some(command), Some(input)) = (command, input) else {
         return Err(USAGE.to_string());
     };
-    if !matches!(command.as_str(), "render" | "expand" | "events" | "compile" | "check") {
+    let commands = ["render", "format", "expand", "markdown", "compile", "events", "check"];
+    if !commands.contains(&command.as_str()) {
         return Err(format!("unknown command `{command}`\n\n{USAGE}"));
     }
     if command == "compile" && output.is_none() {
@@ -69,9 +75,16 @@ fn run() -> Result<bool, String> {
 
     // Either kind of input becomes the same stream of events.
     let language = Language::standard();
+    let kind = match from.as_deref() {
+        Some(kind @ ("mt" | "md" | "mtb")) => kind,
+        Some(other) => return Err(format!("--from takes mt, md or mtb, not `{other}`")),
+        None if input.ends_with(".mtb") => "mtb",
+        None if input.ends_with(".md") || input.ends_with(".markdown") => "md",
+        None => "mt",
+    };
     let doc;
     let mut source = None;
-    if input.ends_with(".mtb") {
+    if kind == "mtb" {
         doc = Some(Doc::from_bytes(&bytes).map_err(|e| format!("{input}: {e}"))?);
     } else {
         doc = None;
@@ -79,9 +92,12 @@ fn run() -> Result<bool, String> {
         source = Some(text);
     }
     let events = |diagnostics| -> Box<dyn Iterator<Item = Event> + '_> {
-        match (&doc, source) {
+        match (&doc, source.unwrap_or("")) {
             (Some(doc), _) => Box::new(language.process(doc.events(), diagnostics)),
-            (None, text) => Box::new(language.parse(text.unwrap_or(""), diagnostics)),
+            (None, text) if kind == "md" => {
+                Box::new(language.process(markdown::Source::new(text), diagnostics))
+            }
+            (None, text) => Box::new(language.parse(text, diagnostics)),
         }
     };
 
@@ -113,7 +129,17 @@ fn run() -> Result<bool, String> {
         "render" => {
             html::render_page(events, language, &input, &mut out).map_err(|e| e.to_string())
         }
+        "format" => format::write(events, language, &mut out).map_err(|e| e.to_string()),
         "expand" => longform::write(events, language, &mut out).map_err(|e| e.to_string()),
+        "markdown" => match markdown::write(events, &mut out) {
+            Ok(lost) => {
+                for name in lost {
+                    eprintln!("{input}: warning: MarkDown has no form for `%{name}`; only its contents were written");
+                }
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        },
         "events" => write_events(events, &mut out).map_err(|e| e.to_string()),
         _ => ir::build(events)
             .map_err(|e| e.to_string())

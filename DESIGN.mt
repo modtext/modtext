@@ -33,8 +33,12 @@ parameters, or in the wrong place.
 #) A *sink* consumes the events: the HTML renderer, the long-form printer, or
 the builder for the stored form.
 
-A stored document is read back as the same stream of events, so it goes through
-the same passes and into the same sinks as source does.  The phases may be used
+A stored document is read back as the same stream of events, and so is a
+MarkDown file, so both go through the same passes and into the same sinks as
+source does.  Writing MarkDown, and writing %Text with its shorthand, are sinks
+like any other.  The shorthand printer is the parser run backwards from the same
+table: it uses shorthand for a block only where reading it back gives exactly
+that block.  The phases may be used
 independently or in concert, and are what provide the modular/extensible power
 behind the %Text modular text modification system.
 

@@ -21,7 +21,8 @@ fn mismatch<T>() -> Result<T, String> {
     Err("was given parameters it does not take".to_string())
 }
 
-/// The shape of a document: paragraphs, headings, quotations, links and comments.
+/// The shape of a document: paragraphs, headings, quotations, rules, line breaks, links,
+/// images and comments.
 pub fn document() -> Module {
     Module::new("document")
         .with(
@@ -47,6 +48,23 @@ pub fn document() -> Module {
                 }),
         )
         .with(Processor::block("Quote").html(wrap("<blockquote>", "</blockquote>\n")))
+        .with(Processor::block("Rule").html(wrap("<hr>\n", "")))
+        .with(Processor::inline("Break").html(wrap("<br>\n", "")))
+        .with(
+            Processor::inline("Image")
+                .params([ParamKind::Url])
+                .optional_params([ParamKind::Str])
+                .html(|tag, _| match tag.params.as_slice() {
+                    [Param::Str(address)] => {
+                        Ok(Handling::wrap(format!("<img src=\"{}\" alt=\"\">", escape(address)), ""))
+                    }
+                    [Param::Str(address), Param::Str(description)] => Ok(Handling::wrap(
+                        format!("<img src=\"{}\" alt=\"{}\">", escape(address), escape(description)),
+                        "",
+                    )),
+                    _ => mismatch(),
+                }),
+        )
         .with(
             Processor::inline("Link")
                 .params([ParamKind::Url])

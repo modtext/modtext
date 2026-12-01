@@ -1,6 +1,7 @@
 use modtext::html::{self, Handling};
 use modtext::module::{LanguageError, Sugar};
-use modtext::{ir, longform, standard, Diagnostics, Doc, Event, Language, Module, Param, Parser};
+use modtext::{format, ir, longform, markdown, standard, Diagnostics, Doc, Event, Language};
+use modtext::{Module, Param, Parser};
 use modtext::{Processor, StreamError};
 use std::borrow::Cow;
 
@@ -62,6 +63,14 @@ fn assert_round_trips(src: &str) {
     let diagnostics = Diagnostics::new();
     Parser::new(&expanded, lang(), &diagnostics).for_each(drop);
     assert!(diagnostics.is_empty(), "long form has problems: {:?}", problems(&expanded, &diagnostics));
+
+    let written = format::to_string(lang().parse(src, &Diagnostics::new()), lang()).unwrap();
+    assert!(compile(&written) == compiled, "shorthand changed the document:\n{written}");
+    assert_eq!(
+        format::to_string(lang().parse(&written, &Diagnostics::new()), lang()).unwrap(),
+        written,
+        "shorthand is not stable"
+    );
 
     let doc = Doc::from_bytes(&compiled).unwrap();
     assert!(ir::build(doc.events()).unwrap() == compiled, "IR did not round trip");
@@ -472,5 +481,164 @@ fn the_project_documents_are_valid_and_round_trip() {
         let src = std::fs::read_to_string(format!("{root}/{name}")).unwrap();
         assert!(fragment(&src).starts_with("<h1>"), "{name}");
         assert_round_trips(&src);
+    }
+}
+
+/// MarkDown read as events in the standard language.
+fn from_markdown<'a>(src: &'a str, diagnostics: &'a Diagnostics) -> impl Iterator<Item = Event<'a>> {
+    lang().process(markdown::Source::new(src), diagnostics)
+}
+
+fn markdown_to_text(src: &str) -> String {
+    let diagnostics = Diagnostics::new();
+    let out = format::to_string(from_markdown(src, &diagnostics), lang()).unwrap();
+    assert!(diagnostics.is_empty(), "{:?}", problems(src, &diagnostics));
+    out
+}
+
+fn text_to_markdown(src: &str) -> String {
+    let (out, lost) = markdown::to_string(lang().parse(src, &Diagnostics::new())).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    out
+}
+
+const MARKDOWN: &str = "\
+# Title with *emphasis*
+
+A paragraph with **bold**, *italic*, ~~struck~~, `code` and a
+[link](https://example.com). snake_case stays.
+
+> A quote
+> over lines.
+>
+> Second paragraph.
+
+1. first
+2. second
+   - nested a
+   - nested b
+3. third
+
+- loose one
+
+- loose two
+
+```rust
+fn main() { let x = *y; }
+```
+
+![alt text](img.png) and <b>html</b>\\
+hard break.
+
+---
+
+<div>block html</div>
+";
+
+#[test]
+fn markdown_is_written_as_text_with_shorthand_where_it_has_one() {
+    assert_eq!(
+        markdown_to_text("# A *title*\n\nSome **bold**, *italic* and ~~struck~~ `code`.\n\n3. c\n4. d\n\n- a\n- b\n"),
+        "# A /title/\n\nSome *bold*, /italic/ and ~struck~ `code`.\n\n3) c\n4) d\n\n-) a\n-) b\n"
+    );
+    assert_eq!(
+        markdown_to_text("See [the *site*](https://example.com) or ![a cat](cat.png).\n\n---\n\n> quoted\n"),
+        "See %Link[\"https://example.com\"]{the /site/} or %Image[\"cat.png\", \"a cat\"]{}.\n\n\
+         %Rule{}\n\n%Quote{%Paragraph{quoted}}\n"
+    );
+    // Characters which mean something in %Text but not in MarkDown are escaped.
+    assert_eq!(
+        markdown_to_text("100% {sure} /not italic/ and 50%Off{x}\n\n; not a comment\n"),
+        "100% \\{sure\\} \\/not italic\\/ and 50%Off\\{x\\}\n\n\\; not a comment\n"
+    );
+}
+
+#[test]
+fn text_is_written_as_markdown() {
+    assert_eq!(
+        text_to_markdown("# A /title/\n\nSome *bold*, /italic/, ~struck~ and _underlined_ `code`.\n\n; a note\n\n#) a\n#) b\n"),
+        "# A *title*\n\nSome **bold**, *italic*, ~~struck~~ and <u>underlined</u> `code`.\n\n\
+         <!-- a note -->\n\n1. a\n2. b\n"
+    );
+    // Markers MarkDown has no form for are kept as text.
+    assert_eq!(text_to_markdown("\\*) bold\n\\_) underline\n"), "- \\*) bold\n- \\_) underline\n");
+    // Characters which mean something in MarkDown but not in %Text are escaped.
+    assert_eq!(
+        text_to_markdown("1. not a list, [not a link], <b> and %Literal{a ` b} a_b _\n\\# not a heading"),
+        "1\\. not a list, \\[not a link\\], \\<b> and ``a ` b`` a_b \\_\n\\# not a heading\n"
+    );
+    assert_eq!(
+        text_to_markdown("```\ncode with ``` in it\n```\n\n%Quote{said *she*}\n\n%Link[\"a b(c)\"]{x}"),
+        "````\ncode with ``` in it\n````\n\n> said **she**\n\n[x](a%20b%28c%29)\n"
+    );
+}
+
+#[test]
+fn what_markdown_cannot_say_is_reported() {
+    let extras = Module::new("extras").with(Processor::inline("Sup"));
+    let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
+    let diagnostics = Diagnostics::new();
+    let events = language.parse("x %Sup{2} and %escape{<i>raw</i>}", &diagnostics);
+    let (out, lost) = markdown::to_string(events).unwrap();
+    assert_eq!(out, "x 2 and <i>raw</i>\n");
+    assert_eq!(lost, ["Sup"]);
+}
+
+#[test]
+fn markdown_survives_a_trip_through_text() {
+    let diagnostics = Diagnostics::new();
+    let compiled = ir::build(from_markdown(MARKDOWN, &diagnostics)).unwrap();
+    assert!(diagnostics.is_empty(), "{:?}", problems(MARKDOWN, &diagnostics));
+
+    // MarkDown -> %Text reads back as the same document.
+    let text = markdown_to_text(MARKDOWN);
+    assert!(compile(&text) == compiled, "{text}");
+    assert_eq!(check(&text), [] as [&str; 0]);
+
+    // MarkDown -> %Text -> MarkDown is the MarkDown we started with.
+    assert_eq!(text_to_markdown(&text), MARKDOWN);
+
+    // And the long form and the stored form carry it just as well.
+    let doc = Doc::from_bytes(&compiled).unwrap();
+    let (from_stored, _) = markdown::to_string(doc.events()).unwrap();
+    assert_eq!(from_stored, MARKDOWN);
+    assert_eq!(text_to_markdown(&longform::to_string(doc.events(), lang()).unwrap()), MARKDOWN);
+}
+
+#[test]
+fn text_survives_a_trip_through_markdown_where_markdown_can_say_it() {
+    let src = "# One /two/\n\nSome *bold /and italic/* with ~strike~, `code`, 100% and a\n\
+               %Link[\"https://example.com\"]{link}.\n\n1) a\n2) b *c*\n\n```sh\nls *\n```\n\n\
+               %Quote{quoted}\n\n%Rule{}\n";
+    let there = text_to_markdown(src);
+    let back = markdown_to_text(&there);
+    // A quotation comes back holding a paragraph, which is how MarkDown sees it.
+    assert_eq!(back.replace("%Quote{%Paragraph{quoted}}", "%Quote{quoted}"), src);
+    assert_eq!(text_to_markdown(&back), there);
+}
+
+#[test]
+fn markdown_is_checked_like_any_other_source() {
+    let src = "fine\n\n[x](javascript:alert(1))\n";
+    let diagnostics = Diagnostics::new();
+    from_markdown(src, &diagnostics).for_each(drop);
+    assert_eq!(
+        problems(src, &diagnostics),
+        ["3:1: `%Link` expects an http, https, mailto or relative address in a string"]
+    );
+    assert_eq!(
+        html::to_string(from_markdown("# Hi\n\n1. a\n2. b\n", &diagnostics), lang()).unwrap(),
+        "<h1>Hi</h1>\n<ol>\n<li value=\"1\">a</li>\n<li value=\"2\">b</li>\n</ol>\n"
+    );
+}
+
+#[test]
+fn the_project_documents_can_be_written_as_markdown_and_read_back() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    for name in ["README.mt", "DESIGN.mt"] {
+        let src = std::fs::read_to_string(format!("{root}/{name}")).unwrap();
+        let there = text_to_markdown(&src);
+        // Reading it back and writing it again settles: nothing more is lost on later trips.
+        assert_eq!(text_to_markdown(&markdown_to_text(&there)), there, "{name}");
     }
 }

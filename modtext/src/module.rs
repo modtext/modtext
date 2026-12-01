@@ -467,6 +467,12 @@ impl Language {
         Some((name, params))
     }
 
+    /// The symbol which stands for a block of this processor with these parameters, if any.
+    pub fn delimiter_for(&self, name: &str, params: &[Param]) -> Option<char> {
+        let found = self.delimiters.iter().find(|(_, (n, p))| n == name && p.as_slice() == params);
+        found.map(|(symbol, _)| *symbol as char)
+    }
+
     pub fn verbatim(&self) -> Option<(u8, &str)> {
         self.verbatim.as_ref().map(|(symbol, name)| (*symbol, name.as_str()))
     }

@@ -135,7 +135,7 @@ pub fn to_string<'a>(
     }
 }
 
-fn write_tag(tag: &Tag, out: &mut String) {
+pub(crate) fn write_tag(tag: &Tag, out: &mut String) {
     out.push('%');
     out.push_str(&tag.processor);
     if !tag.params.is_empty() {

@@ -266,13 +266,13 @@ fn offset(src: &str, part: &str) -> usize {
 }
 
 /// A fenced block's opening line: what follows the fence, the fence, and the processor.
-fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'static str, &'a str)> {
+pub(crate) fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'static str, &'a str)> {
     let (fence, name) = language.fence()?;
     Some((line.strip_prefix(fence)?, fence, name))
 }
 
 /// A line with a counted prefix: the count, the text after it, and the processor.
-fn prefixed<'a>(language: &'a Language, line: &'a str) -> Option<(usize, &'a str, &'a str)> {
+pub(crate) fn prefixed<'a>(language: &'a Language, line: &'a str) -> Option<(usize, &'a str, &'a str)> {
     let (symbol, max, name) = language.prefix()?;
     let level = line.bytes().take_while(|&b| b == symbol).count();
     let rest = &line[level..];
@@ -280,7 +280,7 @@ fn prefixed<'a>(language: &'a Language, line: &'a str) -> Option<(usize, &'a str
 }
 
 /// A line which is a block by its first symbol: the rest of the line, and the processor.
-fn line_block<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'a str)> {
+pub(crate) fn line_block<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'a str)> {
     let (symbol, name) = language.line()?;
     let text = line.strip_prefix(symbol as char)?;
     Some((text.strip_prefix(' ').unwrap_or(text), name))
@@ -294,7 +294,7 @@ fn continues(language: &Language, line: &str) -> bool {
         && line_block(language, line).is_none()
 }
 
-fn is_ident(s: &str) -> bool {
+pub(crate) fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_alphabetic())
         && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '-')
@@ -302,7 +302,7 @@ fn is_ident(s: &str) -> bool {
 
 /// Recognise `<marker>) text`, where the marker is a number, a single letter, or up to three
 /// symbols (which may be backslash-escaped).  Returns the marker and the item's first line.
-fn list_marker(line: &str) -> Option<(Cow<'_, str>, &str)> {
+pub(crate) fn list_marker(line: &str) -> Option<(Cow<'_, str>, &str)> {
     let mut unescaped = String::new();
     let mut escaped = false;
     let mut count = 0;

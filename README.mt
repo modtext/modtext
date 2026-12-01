@@ -178,6 +178,30 @@ left unpaired between the two are plain text.
 -) A symbol which neither opens nor closes anything is plain text, and is not an
 error.  So and/or, snake\_case and 2 * 3 need no escaping.
 
+# Working with MarkDown
+
+%Text reads MarkDown and writes it.  A MarkDown file becomes the same document
+that the equivalent %Text would, so it can be checked, stored and rendered like
+any other, or written back out as %Text with all its shorthand.
+
+```
+modtext format notes.md
+modtext markdown README.mt
+```
+
+The two languages do not say all the same things, and where they differ the
+conversion says so or does the nearest thing:
+
+-) MarkDown has no underline and no comments.  They are written as the HTML
+MarkDown allows in their place.
+-) MarkDown lists are numbered or bulleted and nothing else.  A list with
+markers of your own keeps them, as the first thing in each item.
+-) %Text has no shorthand yet for links, images, rules or quotations of several
+paragraphs.  They are written in the long form.
+-) Raw HTML in MarkDown is carried through with the `escape` processor.
+-) A processor which MarkDown has no form for is written as its contents alone,
+with a warning.
+
 # FAQ
 
 # Peaking behind the curtain
