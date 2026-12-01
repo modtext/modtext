@@ -189,18 +189,35 @@ modtext format notes.md
 modtext markdown README.mt
 ```
 
-The two languages do not say all the same things, and where they differ the
-conversion says so or does the nearest thing:
+Nothing is lost in reading MarkDown.  What it says becomes blocks: headings,
+lists, tables, footnotes, tasks, links with their titles, and so on.  How it was
+spelled is kept too, wherever that is not how %Text would have spelled it: the
+block is wrapped in a `MarkDown` block which holds the source it was read from.
+
+```
+%MarkDown["Title
+====="]{
+    %Heading[1]{Title}
+}
+```
+
+Writing MarkDown uses that source for as long as it still reads as the blocks it
+is kept with.  So a MarkDown file which is read and written again comes back
+exactly as it was, and one which has been changed in between is written from
+what it now says.
+
+Going the other way, the two languages do not say all the same things, and where
+MarkDown falls short the conversion does the nearest thing:
 
 -) MarkDown has no underline and no comments.  They are written as the HTML
 MarkDown allows in their place.
 -) MarkDown lists are numbered or bulleted and nothing else.  A list with
 markers of your own keeps them, as the first thing in each item.
--) %Text has no shorthand yet for links, images, rules or quotations of several
-paragraphs.  They are written in the long form.
--) Raw HTML in MarkDown is carried through with the `escape` processor.
 -) A processor which MarkDown has no form for is written as its contents alone,
 with a warning.
+
+%Text has no shorthand yet for links, images, rules, tables, footnotes or
+quotations of several paragraphs.  They are written in the long form.
 
 # FAQ
 

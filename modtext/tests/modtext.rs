@@ -308,7 +308,7 @@ fn misused_processors_are_reported_where_they_are_written() {
     );
     assert_eq!(
         check("%Link[\"javascript:alert(1)\"]{x}"),
-        ["1:1: `%Link` expects an http, https, mailto or relative address in a string"]
+        ["1:1: `%Link` expects an address in a string, which may not be javascript, vbscript or data, optionally a string"]
     );
     assert_eq!(check("%Quote[loud]{x}"), ["1:1: `%Quote` expects no parameters"]);
     assert_eq!(
@@ -561,7 +561,9 @@ fn text_is_written_as_markdown() {
          <!-- a note -->\n\n1. a\n2. b\n"
     );
     // Markers MarkDown has no form for are kept as text.
-    assert_eq!(text_to_markdown("\\*) bold\n\\_) underline\n"), "- \\*) bold\n- \\_) underline\n");
+    assert_eq!(text_to_markdown("\\_) underline\n\\*) bold\n"), "- \\_) underline\n- \\*) bold\n");
+    // A bullet MarkDown does have is used, for the whole list.
+    assert_eq!(text_to_markdown("+) a\n+) b\n-) c\n"), "+ a\n+ b\n+ -) c\n");
     // Characters which mean something in MarkDown but not in %Text are escaped.
     assert_eq!(
         text_to_markdown("1. not a list, [not a link], <b> and %Literal{a ` b} a_b _\n\\# not a heading"),
@@ -624,7 +626,7 @@ fn markdown_is_checked_like_any_other_source() {
     from_markdown(src, &diagnostics).for_each(drop);
     assert_eq!(
         problems(src, &diagnostics),
-        ["3:1: `%Link` expects an http, https, mailto or relative address in a string"]
+        ["3:1: `%Link` expects an address in a string, which may not be javascript, vbscript or data, optionally a string"]
     );
     assert_eq!(
         html::to_string(from_markdown("# Hi\n\n1. a\n2. b\n", &diagnostics), lang()).unwrap(),
@@ -640,5 +642,121 @@ fn the_project_documents_can_be_written_as_markdown_and_read_back() {
         let there = text_to_markdown(&src);
         // Reading it back and writing it again settles: nothing more is lost on later trips.
         assert_eq!(text_to_markdown(&markdown_to_text(&there)), there, "{name}");
+    }
+}
+
+/// MarkDown written back out after being read, three ways: directly, through %Text with its
+/// shorthand, and through the stored form.
+fn markdown_round_trips(src: &str) -> [String; 3] {
+    let diagnostics = Diagnostics::new();
+    let direct = markdown::to_string(from_markdown(src, &diagnostics)).unwrap().0;
+    assert!(diagnostics.is_empty(), "{:?}", problems(src, &diagnostics));
+    let text = format::to_string(from_markdown(src, &diagnostics), lang()).unwrap();
+    let through_text = markdown::to_string(lang().parse(&text, &diagnostics)).unwrap().0;
+    assert!(diagnostics.is_empty(), "{:?}\n{text}", problems(&text, &diagnostics));
+    let compiled = ir::build(from_markdown(src, &diagnostics)).unwrap();
+    let doc = Doc::from_bytes(&compiled).unwrap();
+    let through_stored = markdown::to_string(lang().process(doc.events(), &diagnostics)).unwrap().0;
+    [direct, through_text, through_stored]
+}
+
+const SPELLINGS: &str = "Setext heading\n==============\n\n\n\nSome _emphasis_ and __strong__ text,   with   spaces\nand a [reference link][ref] and a [shortcut] and <https://auto.link>.  \nHard break above, &amp; an entity, a\\_b and 2 * 3.\n\n\
+1) paren list\n2) second\n\n* star\n* bullets\n\n+ plus\n\n1. one\n1. one again\n\n~~~python\ntilde fence\n~~~\n\n    indented code\n\n\
+| a | b |\n|:--|--:|\n| 1 | 2 \\| 3 |\n\n- [x] done\n- [ ] not done\n\nA note[^n] here.\n\n[^n]: The note,\n    over two lines.\n\n***\n\n\
+[ref]: https://example.com/ref  'A title'\n[shortcut]: <https://example.com/short>\n\n<details>\n<summary>html</summary>\n</details>\n\ntrailing text without a final newline";
+
+#[test]
+fn markdown_comes_back_exactly_as_it_was_written() {
+    for src in [
+        SPELLINGS,
+        MARKDOWN,
+        "",
+        "\n",
+        "\n\n# leading blank lines\n\n\n",
+        "windows\r\nline endings\r\n\r\n* and\r\n* a list\r\n",
+        "tabs\tand trailing spaces   \n\n\tcode by tab\n",
+        "> quote\nlazy continuation\n> - list in quote\n\n[only a definition]: /somewhere\n",
+        // A name defined twice means the first definition, wherever it is used.
+        "[a][x] one\n\n[x]: /one\n\n[b][x] two\n\n[x]: /two\n\n[c][x] three\n",
+    ] {
+        for (way, out) in ["directly", "through %Text", "through the stored form"].iter().zip(markdown_round_trips(src)) {
+            assert_eq!(out, src, "{way}");
+        }
+    }
+}
+
+#[test]
+fn everything_markdown_says_is_read() {
+    let diagnostics = Diagnostics::new();
+    let html = html::to_string(from_markdown(SPELLINGS, &diagnostics), lang()).unwrap();
+    assert!(diagnostics.is_empty(), "{:?}", problems(SPELLINGS, &diagnostics));
+    for expected in [
+        "<h1>Setext heading</h1>",
+        "<em>emphasis</em> and <strong>strong</strong>",
+        "<a href=\"https://example.com/ref\" title=\"A title\">reference link</a>",
+        "<a href=\"https://example.com/short\">shortcut</a>",
+        "<a href=\"https://auto.link\">https://auto.link</a>.<br>",
+        "&amp; an entity, a_b and 2 * 3.",
+        "<ol>\n<li value=\"1\">paren list</li>",
+        "<pre><code>indented code</code></pre>",
+        "<pre><code data-processor=\"python\">tilde fence</code></pre>",
+        "<table>\n<tr><th style=\"text-align: left\">a</th><th style=\"text-align: right\">b</th></tr>",
+        "<tr><td style=\"text-align: left\">1</td><td style=\"text-align: right\">2 | 3</td></tr>\n</table>",
+        "<li><input type=\"checkbox\" disabled checked> done</li>",
+        "<li><input type=\"checkbox\" disabled> not done</li>",
+        "A note<sup><a href=\"#fn-n\">n</a></sup> here.",
+        "<aside class=\"footnote\" id=\"fn-n\"><sup>n</sup>\n<p>The note,\nover two lines.</p>",
+        "<hr>",
+    ] {
+        assert!(html.contains(expected), "missing {expected}\n{html}");
+    }
+    // The bullet a list was written with is its marker.
+    let text = markdown_to_text("* star\n\n+ plus\n\n- dash\n");
+    assert_eq!(text, "*) star\n\n+) plus\n\n-) dash\n");
+}
+
+#[test]
+fn what_markdown_says_can_be_written_without_its_source() {
+    // The same things, written as %Text: nothing here records any MarkDown.
+    let src = "%Table{\n    %Row[head]{%Cell[left]{a}%Cell{b | c}}\n    %Row{%Cell[left]{1}%Cell{*2*}}\n}\n\n\
+               %List{\n    %Item[\"-\", done]{yes}\n    %Item[\"-\", todo]{no}\n}\n\n\
+               See%FootnoteRef[\"a\"]{} and %Link[\"/x\", \"the \\\"title\\\"\"]{this} %Image[\"i.png\", \"\", \"t\"]{}.\n\n\
+               %Footnote[\"a\"]{%Paragraph{First.}%Paragraph{Second.}}\n";
+    assert_eq!(check(src), [] as [&str; 0]);
+    let there = text_to_markdown(src);
+    assert_eq!(
+        there,
+        "| a | b \\| c |\n| :--- | --- |\n| 1 | **2** |\n\n- [x] yes\n- [ ] no\n\n\
+         See[^a] and [this](/x \"the \\\"title\\\"\") ![](i.png \"t\").\n\n[^a]: First.\n\n    Second.\n"
+    );
+    // And MarkDown written that way is read back as the same document.
+    let diagnostics = Diagnostics::new();
+    assert!(ir::build(from_markdown(&there, &diagnostics)).unwrap() == compile(src));
+}
+
+#[test]
+fn recorded_markdown_is_only_used_while_it_still_says_the_same_thing() {
+    let src = "Title\n=====\n\nSome _emphasis_ [here][r] and [there][r].\n\nUnchanged _too_ [also][r].\n\n[r]: /target\n";
+    let text = markdown_to_text(src);
+    assert!(text.contains("%MarkDown[\"Title\n=====\"]{\n    %Heading[1]{Title}\n}"), "{text}");
+    assert_eq!(text_to_markdown(&text), src);
+
+    // Edit the heading, and the paragraph beside which the definition was written.
+    let edited = text.replace("%Heading[1]{Title}", "%Heading[1]{New title}").replace("/emphasis/", "/stress/");
+    assert_ne!(edited, text);
+    assert_eq!(
+        text_to_markdown(&edited),
+        // The edited blocks are written from what they now say; the untouched one is as it
+        // was, and the definition it relies on is still there.
+        "# New title\n\nSome *stress* [here](/target) and [there](/target).\n\nUnchanged _too_ [also][r].\n\n[r]: /target\n"
+    );
+}
+
+#[test]
+fn addresses_which_run_code_are_refused_and_others_are_kept() {
+    assert_eq!(check("%Link[\"crate::module::Type\"]{a} %Link[\"ftp://x/y\"]{b} %Link[\"1.96.0\"]{c}"), [] as [&str; 0]);
+    for address in ["javascript:alert(1)", " JaVa\tScript:alert(1)", "data:text/html,x", "vbscript:x"] {
+        let src = format!("%Link[\"{address}\"]{{x}}");
+        assert_eq!(check(&src).len(), 1, "{address}");
     }
 }

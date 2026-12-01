@@ -7,7 +7,7 @@
 //! failing that it uses the long form, which always reads back.
 
 use crate::diagnostics::Diagnostics;
-use crate::event::{Balance, Event, Param, Span, Tag};
+use crate::event::{normalized, Balance, Event, Param, Span, Tag};
 use crate::longform::{self, Error};
 use crate::module::{Body, Language, Level};
 use crate::parser;
@@ -30,27 +30,6 @@ fn events_of<'a>(node: &Node<'a>, out: &mut Vec<Event<'a>>) {
             out.push(Event::End);
         }
     }
-}
-
-/// Events with everything which does not affect meaning removed: where blocks were written,
-/// and how runs of text happen to be divided.
-fn normalized<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Vec<Event<'a>> {
-    let mut out: Vec<Event<'a>> = Vec::new();
-    for event in events {
-        match event {
-            Event::Start(mut tag) => {
-                tag.span = None;
-                out.push(Event::Start(tag));
-            }
-            Event::Text(text) if text.is_empty() => {}
-            Event::Text(text) => match out.last_mut() {
-                Some(Event::Text(previous)) => previous.to_mut().push_str(&text),
-                _ => out.push(Event::Text(text)),
-            },
-            Event::End => out.push(Event::End),
-        }
-    }
-    out
 }
 
 fn text_of(children: &[Node]) -> Option<String> {

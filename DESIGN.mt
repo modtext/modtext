@@ -38,7 +38,12 @@ MarkDown file, so both go through the same passes and into the same sinks as
 source does.  Writing MarkDown, and writing %Text with its shorthand, are sinks
 like any other.  The shorthand printer is the parser run backwards from the same
 table: it uses shorthand for a block only where reading it back gives exactly
-that block.  The phases may be used
+that block.
+
+The same idea makes reading MarkDown lossless.  Where a block's MarkDown is not
+what the MarkDown sink would write for it, the block is kept together with the
+source it was read from, and the sink uses that source only for as long as it
+still reads as that block.  The phases may be used
 independently or in concert, and are what provide the modular/extensible power
 behind the %Text modular text modification system.
 

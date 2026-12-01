@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 /// Every standard module.  Add your own to these to extend the language.
 pub fn modules() -> Vec<Module> {
-    vec![document(), styles(), literals(), lists()]
+    vec![document(), styles(), literals(), lists(), tables(), footnotes(), markdown()]
 }
 
 fn wrap(
@@ -53,8 +53,19 @@ pub fn document() -> Module {
         .with(
             Processor::inline("Image")
                 .params([ParamKind::Url])
-                .optional_params([ParamKind::Str])
+                .optional_params([ParamKind::Str, ParamKind::Str])
                 .html(|tag, _| match tag.params.as_slice() {
+                    [Param::Str(address), Param::Str(description), Param::Str(title)] => {
+                        Ok(Handling::wrap(
+                            format!(
+                                "<img src=\"{}\" alt=\"{}\" title=\"{}\">",
+                                escape(address),
+                                escape(description),
+                                escape(title)
+                            ),
+                            "",
+                        ))
+                    }
                     [Param::Str(address)] => {
                         Ok(Handling::wrap(format!("<img src=\"{}\" alt=\"\">", escape(address)), ""))
                     }
@@ -68,10 +79,15 @@ pub fn document() -> Module {
         .with(
             Processor::inline("Link")
                 .params([ParamKind::Url])
+                .optional_params([ParamKind::Str])
                 .html(|tag, _| match tag.params.as_slice() {
                     [Param::Str(url)] => {
                         Ok(Handling::wrap(format!("<a href=\"{}\">", escape(url)), "</a>"))
                     }
+                    [Param::Str(url), Param::Str(title)] => Ok(Handling::wrap(
+                        format!("<a href=\"{}\" title=\"{}\">", escape(url), escape(title)),
+                        "</a>",
+                    )),
                     _ => mismatch(),
                 }),
         )
@@ -168,7 +184,7 @@ fn generate_markers<'a>(mut block: Vec<Event<'a>>) -> Vec<Event<'a>> {
                     continue;
                 }
                 let position = numbers.len() as i64 + 1;
-                if let [Param::Str(marker)] = item.params.as_mut_slice() {
+                if let Some(Param::Str(marker)) = item.params.first_mut() {
                     if marker == NUMBER_MARKER {
                         *marker = Cow::Owned(position.to_string());
                     }
@@ -214,11 +230,18 @@ pub fn lists() -> Module {
         .with(
             Processor::block("Item")
                 .params([ParamKind::Str])
+                .optional_params([ParamKind::OneOf(&["done", "todo"])])
                 .inside("List")
                 .html(|tag, context| {
-                    let [Param::Str(marker)] = tag.params.as_slice() else {
+                    let Some(Param::Str(marker)) = tag.params.first() else {
                         return mismatch();
                     };
+                    // An item which is a task shows whether it is done instead of its marker.
+                    if let Some(Param::Symbol(task)) = tag.params.get(1) {
+                        let checked = if task == "done" { " checked" } else { "" };
+                        let open = format!("<li><input type=\"checkbox\" disabled{checked}> ");
+                        return Ok(Handling::wrap(open, "</li>\n"));
+                    }
                     // An ordered list numbers its own items; otherwise the marker is shown.
                     let number = marker.parse::<i64>().ok().filter(|_| context.parent.is_some_and(ordered));
                     let open = match number {
@@ -228,4 +251,79 @@ pub fn lists() -> Module {
                     Ok(Handling::wrap(open, "</li>\n"))
                 }),
         )
+}
+
+/// Tables: rows of cells, the first of which may be a heading row.
+pub fn tables() -> Module {
+    Module::new("tables")
+        .with(
+            Processor::block("Table")
+                .body(Body::Blocks)
+                .html(wrap("<table>\n", "</table>\n")),
+        )
+        .with(
+            Processor::block("Row")
+                .body(Body::Blocks)
+                .optional_params([ParamKind::OneOf(&["head"])])
+                .inside("Table")
+                .html(wrap("<tr>", "</tr>\n")),
+        )
+        .with(
+            Processor::block("Cell")
+                .optional_params([ParamKind::OneOf(&["left", "center", "right"])])
+                .inside("Row")
+                .html(|tag, context| {
+                    let head = context.parent.is_some_and(|row| !row.params.is_empty());
+                    let name = if head { "th" } else { "td" };
+                    let align = match tag.params.as_slice() {
+                        [Param::Symbol(align)] => format!(" style=\"text-align: {align}\""),
+                        _ => String::new(),
+                    };
+                    Ok(Handling::wrap(format!("<{name}{align}>"), format!("</{name}>")))
+                }),
+        )
+}
+
+/// Footnotes: a reference within text, and the note it refers to by name.
+pub fn footnotes() -> Module {
+    fn name(tag: &Tag) -> Result<String, String> {
+        match tag.params.as_slice() {
+            [Param::Str(name)] => Ok(escape(name).into_owned()),
+            _ => mismatch(),
+        }
+    }
+    Module::new("footnotes")
+        .with(
+            Processor::inline("FootnoteRef")
+                .params([ParamKind::Str])
+                .html(|tag, _| {
+                    let name = name(tag)?;
+                    Ok(Handling::wrap(format!("<sup><a href=\"#fn-{name}\">{name}</a></sup>"), ""))
+                }),
+        )
+        .with(
+            Processor::block("Footnote")
+                .body(Body::Blocks)
+                .params([ParamKind::Str])
+                .html(|tag, _| {
+                    let name = name(tag)?;
+                    let open = format!("<aside class=\"footnote\" id=\"fn-{name}\"><sup>{name}</sup>\n");
+                    Ok(Handling::wrap(open, "</aside>\n"))
+                }),
+        )
+}
+
+/// How blocks were written in MarkDown.  `%MarkDown["source"]{blocks}` says that these blocks
+/// were read from exactly that MarkDown, including whatever separated them from the block
+/// before.  It changes nothing about the blocks; it lets them be written back as MarkDown
+/// exactly as they were, for as long as that source still reads as these blocks.  An optional
+/// second parameter holds the definitions elsewhere in the file which the source refers to.
+pub fn markdown() -> Module {
+    Module::new("markdown").with(
+        Processor::block("MarkDown")
+            .body(Body::Blocks)
+            .params([ParamKind::Str])
+            .optional_params([ParamKind::Str])
+            .html(wrap("", "")),
+    )
 }
