@@ -51,9 +51,14 @@ lists may either explicitly state the text/symbols used or may use a processor
 to replace symbols with a desired (often-related) set as in incrementing numeric
 lists.
 
+An item is a marker, a closing parenthesis and a space.  The marker is whatever
+you want the reader to see: the list of tenets at the top of this file uses
+numbers, and the list of styles uses the style symbols themselves.
+
 ## Blockquote
 
-TODO
+There is no shorthand for a quotation yet.  Use the long form:
+`%Quote{the quoted text}`.
 
 ## Comments
 
@@ -70,7 +75,9 @@ how you want to work.
 
 ## Literal/Processed Blocks
 
-TODO
+Text between a pair of backticks is literal: nothing inside it is markup.  A
+line of three backticks opens a literal block, which runs to the next such line.
+Either form may name a processor to hand the text to.
 
 `Monospace literal default processor`
 
@@ -85,7 +92,8 @@ Monospace literal default processed block
 
 ## Links
 
-TODO
+There is no shorthand for a link yet.  Use the long form:
+`%Link["https://example.com"]{the linked text}`.
 
 ## Escaping text for future processing
 
@@ -94,6 +102,72 @@ process or academic paper submission, it can be desirable to side-step the basic
 text markup pass for sections of input.  This is provided by using the default
 *`escape`* processor.  The resulting formatted block will be left be and
 explicitly annotated as having been escaped.
+
+# Syntax reference
+
+This section states the rules exactly.  Where it and an implementation disagree,
+the implementation is wrong.
+
+## Blocks
+
+Everything in a document is either text or a block.  A block is written
+`%Name[parameters]{body}`.  The parameters and the body are each optional, but
+one of them must be present, so a bare \%Name in prose is just text.
+
+-) A name starts with a letter and continues with letters, digits, hyphens and
+underscores.
+-) Parameters are separated by commas.  A parameter is a symbol (`bold`), a
+string (`"some text"`, in which a backslash makes the next character literal),
+an integer (`3`) or a decimal number (`1.5`).  A parameter list which cannot be
+read is an error.
+-) A body runs to its matching closing brace.  Braces inside a body must balance
+or be escaped.
+-) A block which is never closed is an error.  So that the rest of the document
+can still be checked, it is taken to end where the text around it ends.  Nothing
+inside it is shown as text.
+-) Blocks and styles may nest 128 deep.  Nesting any deeper is an error.
+
+## Structure
+
+A document is read a line at a time into a sequence of top-level blocks.  Blank
+lines separate them.  In order of precedence:
+
+-) A line beginning with three backticks opens a literal block, which runs to
+the next line consisting of three backticks.  A literal block which is never
+closed is an error.
+-) A line beginning with one to six octothorpes and a space is a heading.
+-) A line beginning with a semicolon is a comment.
+-) A line beginning with a block stands alone, outside any paragraph, unless the
+block's processor is an inline one such as `Style`.  Its body may span blank
+lines.  Text following its close on the same line begins a new paragraph.
+-) A line beginning with a list marker starts a list, but only at the top of a
+paragraph: a wrapped line which happens to begin with a marker carries on the
+paragraph it is in.
+-) Anything else is a paragraph, which runs until a blank line, a heading, a
+comment or a literal block.
+
+## Lists
+
+A list marker is a number, a single letter, or up to three symbols, followed by
+a closing parenthesis and then a space or the end of the line.  Symbols in a
+marker may be escaped.  An item runs until the next line beginning with a marker
+or the end of the list.  A list ends where a paragraph would.
+
+## Text
+
+-) A backslash makes the next character literal.
+-) Text between a pair of backticks on the same top-level block is literal.  If
+it begins with a name in square brackets and a space, that name is the processor
+the rest is handed to.
+-) A style symbol *opens* when it follows the start of the text, whitespace or
+punctuation, and is followed by something other than whitespace.
+-) A style symbol *closes* when it follows something other than whitespace, and
+is followed by the end of the text, whitespace or punctuation.
+-) A closing symbol pairs with the nearest earlier unpaired opening of the same
+symbol in the same body, provided there is something between them.  Openings
+left unpaired between the two are plain text.
+-) A symbol which neither opens nor closes anything is plain text, and is not an
+error.  So and/or, snake\_case and 2 * 3 need no escaping.
 
 # FAQ
 
