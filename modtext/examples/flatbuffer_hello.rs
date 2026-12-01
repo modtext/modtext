@@ -1,3 +1,6 @@
+// Exploratory: hand-building a document flatbuffer.  Run with `cargo run --example flatbuffer_hello`.
+#![allow(dead_code)]
+
 use schema::mod_text::{
     Block, BlockArgs, Document, DocumentArgs, DocumentSpan, DocumentSpanArgs, Fragment,
     FragmentArgs, FragmentType, Processor, ProcessorArgs,
@@ -21,13 +24,55 @@ fn processor<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: flatbuffers::Allocato
     name: &str,
     builder: &'mut_bldr mut flatbuffers::FlatBufferBuilder<'bldr, A>,
 ) -> flatbuffers::WIPOffset<Processor<'bldr>> {
-    let proc_name = builder.create_string(name);
+    let proc_name = string(name, builder);
     Processor::create(
         builder,
         &ProcessorArgs {
             name: Some(proc_name),
         },
     )
+}
+
+fn string<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: flatbuffers::Allocator + 'bldr>(
+    value: &'args str,
+    builder: &'mut_bldr mut flatbuffers::FlatBufferBuilder<'bldr, A>,
+) -> flatbuffers::WIPOffset<&'bldr str> {
+    builder.create_string(value)
+}
+
+struct DocBuilder<'bldr> {
+    inner: flatbuffers::FlatBufferBuilder<'bldr>,
+}
+
+impl<'bldr> DocBuilder<'bldr> {
+    fn processor<'args: 'mut_bldr, 'mut_bldr>(
+        &'mut_bldr mut self,
+        name: &str,
+    ) -> flatbuffers::WIPOffset<Processor<'bldr>> where 'bldr : 'args {
+        let proc_name = string(name, &mut self.inner);
+        Processor::create(
+            &mut self.inner,
+            &ProcessorArgs {
+                name: Some(proc_name),
+            },
+        )
+    }
+
+    fn processors_array<'args: 'mut_bldr, 'mut_bldr>(
+        &'mut_bldr mut self,
+        items: &[flatbuffers::WIPOffset<Processor<'bldr>>],
+    ) -> flatbuffers::WIPOffset<
+        flatbuffers::Vector<
+            'bldr,
+            flatbuffers::ForwardsUOffset<schema::mod_text::Processor<'bldr>>,
+        >,
+    > {
+        self.inner.create_vector(items)
+    }
+
+    fn string<'args: 'mut_bldr, 'mut_bldr>(&'mut_bldr mut self, string: &str) -> flatbuffers::WIPOffset<&str> {
+        self.inner.create_string(string)
+    }
 }
 
 fn main() {
