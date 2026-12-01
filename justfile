@@ -54,7 +54,8 @@ release-plan *args:
 release-status *args:
     ./scripts/release.sh --status "$@"
 
-# Check the registry and run every check, publishing nothing.  To publish and tag, which cannot
-# be undone: just release --i-know-what-i-am-doing
+# To publish and tag, which cannot be undone: just release --i-know-what-i-am-doing
+#
+# Check a release and publish nothing; --i-know-what-i-am-doing publishes for real.
 release *args:
     ./scripts/release.sh "$@"
