@@ -273,7 +273,7 @@ pub struct Doc<'a> {
 
 impl<'a> Doc<'a> {
     /// Verify `bytes` as a document.  Everything `events` relies on is checked here, so reading
-    /// the events afterwards cannot fail.
+    /// the events afterward cannot fail.
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, ReadError> {
         if !is_document(bytes) {
             return Err(ReadError::NotADocument);

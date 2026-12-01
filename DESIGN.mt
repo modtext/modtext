@@ -43,7 +43,7 @@ the builder for the stored form.
 A stored document is read back as the same stream of events, and so is a
 MarkDown file, so both go through the same passes and into the same sinks as
 source does.  Writing MarkDown, and writing %Text with its shorthand, are sinks
-like any other.  The shorthand printer is the parser run backwards from the same
+like any other.  The shorthand printer is the parser run backward from the same
 table: it uses shorthand for a block only where reading it back gives exactly
 that block.
 

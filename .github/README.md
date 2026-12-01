@@ -1,4 +1,6 @@
-<!-- README.md is this file written as MarkDown: modtext markdown README.mt -o README.md -->
+<!-- .github/README.md is this file written as MarkDown, for where MarkDown is all that is shown: -->
+
+<!-- modtext markdown README.mt -o .github/README.md -->
 
 # The %Text (ModText) Modular Text Modification System
 
@@ -236,8 +238,9 @@ which carries HTML renders as MarkDown does.  When rendering documents from
 people who should not be able to run scripts in a reader's browser, pass
 `--no-raw-html`, and that HTML is shown as text.
 
-Syntax highlighting for Vim and Neovim is in `editors/vim`, with how to install
-it.
+Syntax highlighting for Vim and Neovim, Helix and Visual Studio Code is in
+`editors`, each with how to install it, along with the tree-sitter grammar which
+Helix and Neovim use.
 
 # Working with MarkDown
 
@@ -274,7 +277,7 @@ MarkDown falls short the conversion does the nearest thing:
 %Text has no shorthand yet for links, images, rules, tables, footnotes or
 quotations of several paragraphs.  They are written in the long form.
 
-# Peaking behind the curtain
+# Peeking behind the curtain
 
 Most editors of %Text documents will only ever interact with the high-level
 syntactic sugar provided to achieve tenets #1 and #2.  Tenet #3, however, is
@@ -313,7 +316,7 @@ settled:
 - Links, images, tables and quotations have no shorthand yet.
 - Modules are written in Rust and built into the program.
 
-# Licence
+# License
 
-%Text is yours to use under either the MIT licence or the Apache licence,
+%Text is yours to use under either the MIT license or the Apache license,
 version 2.0, as you prefer.  They are in `LICENSE-MIT` and `LICENSE-APACHE`.

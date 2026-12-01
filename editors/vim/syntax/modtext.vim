@@ -196,7 +196,7 @@ if exists('g:modtext_fenced_languages')
   unlet! s:done s:entry s:name s:filetype s:group
 endif
 
-" --- Colours ---------------------------------------------------------------------------------
+" --- Colors ----------------------------------------------------------------------------------
 
 hi def link modtextEscape            SpecialChar
 hi def link modtextStyleDelimiter    Delimiter

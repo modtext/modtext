@@ -874,7 +874,7 @@ fn parameters_can_be_given_by_name() {
     assert_eq!(long(src), "%Paragraph{%Link[\"/a\", title=\"T\"]{x}}\n\n%List[unordered]{\n    %Item[\"-\", task=done]{y}\n}\n");
     assert_round_trips(src);
     // A name the processor does not have, one given twice, or a value in order after a name.
-    assert_eq!(check("%Link[\"/a\", colour=\"red\"]{x}").len(), 1);
+    assert_eq!(check("%Link[\"/a\", color=\"red\"]{x}").len(), 1);
     assert_eq!(check("%Link[\"/a\", title=\"a\", title=\"b\"]{x}").len(), 1);
     assert_eq!(check("%Link[title=\"a\", \"/a\"]{x}"), ["1:1: the parameters of `%Link` cannot be read"]);
     assert_eq!(

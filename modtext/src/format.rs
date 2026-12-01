@@ -1,6 +1,6 @@
 //! Prints events as %Text the way a person would write it: with shorthand.
 //!
-//! This is the parser run backwards, and it works from the same table of shorthand in the
+//! This is the parser run backward, and it works from the same table of shorthand in the
 //! language.  It handles one top-level block at a time.  For each it writes the most readable
 //! form it can, then reads that form back and compares: shorthand is only used where it reads
 //! back as exactly the block it was given.  Failing that it writes the block out in full, and

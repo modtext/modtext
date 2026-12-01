@@ -3,7 +3,7 @@
 //! A document is a stream of `Start`, `Text` and `End` events forming exactly one root block.
 //! Sources (the parser, a stored IR document) produce them; sinks (the IR builder, formatters,
 //! the long-form printer) consume them.  Events borrow from whatever produced them, so a
-//! pipeline can run without copying text or materialising a tree.
+//! pipeline can run without copying text or materializing a tree.
 //!
 //! A text run may arrive as several consecutive `Text` events.
 

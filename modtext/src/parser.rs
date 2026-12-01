@@ -510,7 +510,7 @@ pub(crate) fn is_ident(s: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Recognise `<marker>) text`, where the marker is a number, a single letter, or up to three
+/// Recognize `<marker>) text`, where the marker is a number, a single letter, or up to three
 /// symbols (which may be backslash-escaped).  Returns the marker and the item's first line.
 pub(crate) fn list_marker(line: &str) -> Option<(Cow<'_, str>, &str)> {
     let mut unescaped = String::new();
