@@ -485,9 +485,28 @@ pub(crate) fn literal_after(parts: &[Part]) -> Option<&'static str> {
     })
 }
 
+/// A quick hash for names.  Every block looks its processor up, more than once, and names are
+/// short and come from the language's author, so there is nothing to defend against.
+#[derive(Default, Clone, Copy)]
+pub struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type ByName<T> = HashMap<String, T, std::hash::BuildHasherDefault<NameHasher>>;
+
 /// A set of modules, and the shorthand they add up to.
 pub struct Language {
-    processors: HashMap<String, Processor>,
+    processors: ByName<Processor>,
     document: String,
     paragraph: Option<String>,
     text_rules: Vec<TextRule>,
@@ -557,7 +576,7 @@ fn check_rest(rest: &[Part], body_allowed: bool) -> Result<(), String> {
 impl Language {
     pub fn new(modules: impl IntoIterator<Item = Module>) -> Result<Self, LanguageError> {
         let mut language = Language {
-            processors: HashMap::new(),
+            processors: ByName::default(),
             document: String::new(),
             paragraph: None,
             text_rules: Vec::new(),
@@ -734,7 +753,11 @@ impl Language {
 
     /// The shorthand whose body is opened and closed by these literals.
     pub fn wrapping(&self, open: &str, close: &str) -> Option<&TextRule> {
-        self.text_rules.iter().find(|rule| rule.open == open && rule.close == Some(close))
+        // The literals are nearly always the very ones in the rules, which is quick to see.
+        let same = |a: &str, b: &str| std::ptr::eq(a, b) || a == b;
+        self.text_rules
+            .iter()
+            .find(|rule| same(rule.open, open) && rule.close.is_some_and(|c| same(c, close)))
     }
 
     /// Read a line as a shorthand, if it is one.

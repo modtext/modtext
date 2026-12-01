@@ -34,6 +34,8 @@ pub struct Passed<'a, I> {
     events: I,
     passes: Vec<Box<dyn Pass>>,
     ready: VecDeque<Event<'a>>,
+    /// What one pass gives and the next takes, kept so that it is not made anew each time.
+    held: (Vec<Event<'a>>, Vec<Event<'a>>),
     finished: bool,
 }
 
@@ -43,20 +45,21 @@ impl<'a, I> Passed<'a, I> {
             events,
             passes: language.passes().iter().map(|make| make()).collect(),
             ready: VecDeque::new(),
+            held: (Vec::new(), Vec::new()),
             finished: false,
         }
     }
 
-    /// Run events through the passes from the one at `from` onwards.
-    fn through(&mut self, from: usize, mut events: Vec<Event<'a>>) {
+    /// Run the events in `held.0` through the passes from the one at `from` onwards.
+    fn through(&mut self, from: usize) {
+        let (events, out) = &mut self.held;
         for pass in &mut self.passes[from..] {
-            let mut out = Vec::with_capacity(events.len());
-            for event in events {
-                pass.event(event, &mut out);
+            for event in events.drain(..) {
+                pass.event(event, out);
             }
-            events = out;
+            std::mem::swap(events, out);
         }
-        self.ready.extend(events);
+        self.ready.extend(events.drain(..));
     }
 }
 
@@ -73,13 +76,15 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Passed<'a, I> {
             }
             match self.events.next() {
                 Some(event) if self.passes.is_empty() => return Some(event),
-                Some(event) => self.through(0, vec![event]),
+                Some(event) => {
+                    self.held.0.push(event);
+                    self.through(0);
+                }
                 None => {
                     self.finished = true;
                     for index in 0..self.passes.len() {
-                        let mut held = Vec::new();
-                        self.passes[index].finish(&mut held);
-                        self.through(index + 1, held);
+                        self.passes[index].finish(&mut self.held.0);
+                        self.through(index + 1);
                     }
                 }
             }

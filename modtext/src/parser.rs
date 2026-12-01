@@ -11,7 +11,7 @@ use crate::diagnostics::Diagnostics;
 use crate::event::{Event, Param, Span};
 use std::borrow::Cow;
 use crate::module::{literal_after, params_of, Body, Language, Level, Part};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 /// How deeply blocks and styles may nest.
 pub const MAX_NESTING: usize = 128;
@@ -567,7 +567,7 @@ struct Inline<'a> {
     open: Vec<Opener>,
     /// Stretches of the text known not to hold a literal, so that none is searched twice.  The
     /// flag is whether the search was through raw text.
-    absent: HashMap<(&'static str, bool), (usize, usize)>,
+    absent: Vec<((&'static str, bool), (usize, usize))>,
     /// The offset of a block whose problem has already been reported.
     quiet: Option<usize>,
     /// Stretches of the text which are not part of it: the space each line begins with.
@@ -587,7 +587,7 @@ impl<'a> Inline<'a> {
             limit: 0,
             depth: 0,
             open: Vec::new(),
-            absent: HashMap::new(),
+            absent: Vec::new(),
             quiet: None,
             holes: Vec::new(),
             hole: 0,
@@ -689,10 +689,9 @@ impl<'a> Inline<'a> {
     /// is left; otherwise it is on the same line and not straight after a backslash.
     fn find(&mut self, literal: &'static str, from: usize, raw: bool) -> Option<usize> {
         let src = self.src;
-        if let Some(&(start, end)) = self.absent.get(&(literal, raw)) {
-            if (start..end).contains(&from) {
-                return None;
-            }
+        let known = self.absent.iter().find(|(key, _)| *key == (literal, raw));
+        if known.is_some_and(|(_, (start, end))| (*start..*end).contains(&from)) {
+            return None;
         }
         let bound = match raw {
             true => self.limit,
@@ -716,7 +715,8 @@ impl<'a> Inline<'a> {
             }
         };
         if found.is_none() {
-            self.absent.insert((literal, raw), (from, bound));
+            self.absent.retain(|(key, _)| *key != (literal, raw));
+            self.absent.push(((literal, raw), (from, bound)));
         }
         found.map(|i| from + i)
     }
