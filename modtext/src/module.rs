@@ -18,7 +18,7 @@ use crate::event::{Event, Param, Tag};
 use crate::html::{Context, Handling};
 use crate::markdown::Role;
 use crate::parser::{is_ident, Parser};
-use crate::rewrite::Rewritten;
+use crate::rewrite::{Pass, PassFactory, Passed, Rewritten};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -385,10 +385,11 @@ impl Processor {
     }
 }
 
-/// A named group of processors.
+/// A named group of processors, and the passes they need over a whole document.
 pub struct Module {
     pub name: String,
     pub processors: Vec<Processor>,
+    pub passes: Vec<PassFactory>,
 }
 
 impl Module {
@@ -396,7 +397,15 @@ impl Module {
         Module {
             name: name.to_string(),
             processors: Vec::new(),
+            passes: Vec::new(),
         }
+    }
+
+    /// Run a pass over every document, after rewrites and before the check.  `make` is called
+    /// for each document, so that a pass starts each one knowing nothing.
+    pub fn pass<P: Pass + 'static>(mut self, make: impl Fn() -> P + Send + Sync + 'static) -> Self {
+        self.passes.push(Box::new(move || Box::new(make())));
+        self
     }
 
     pub fn with(mut self, processor: Processor) -> Self {
@@ -491,6 +500,7 @@ pub struct Language {
     list: Option<(String, &'static str)>,
     /// The first processor to say it is each thing to MarkDown.
     markdown_roles: HashMap<Role, (String, Vec<Param<'static>>)>,
+    passes: Vec<PassFactory>,
 }
 
 fn only<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), LanguageError> {
@@ -557,9 +567,15 @@ impl Language {
             fence: None,
             list: None,
             markdown_roles: HashMap::new(),
+            passes: Vec::new(),
         };
         let mut documents = 0;
-        for processor in modules.into_iter().flat_map(|module| module.processors) {
+        let mut processors = Vec::new();
+        for module in modules {
+            processors.extend(module.processors);
+            language.passes.extend(module.passes);
+        }
+        for processor in processors {
             let name = processor.name.clone();
             let bad = |why: String| LanguageError::BadShorthand(name.clone(), why);
             for sugar in &processor.sugar {
@@ -640,21 +656,25 @@ impl Language {
         &'a self,
         src: &'a str,
         diagnostics: &'a Diagnostics,
-    ) -> Checked<'a, Rewritten<'a, Parser<'a>>> {
+    ) -> Checked<'a, Passed<'a, Rewritten<'a, Parser<'a>>>> {
         self.process(Parser::new(src, self, diagnostics), diagnostics)
     }
 
-    /// Run events through this language's passes: its processors' rewrites, then a check which
-    /// reports uses of processors the language does not allow.
+    /// Run events through this language's passes: its processors' rewrites, its modules'
+    /// passes, then a check which reports uses of processors the language does not allow.
     pub fn process<'a, I>(
         &'a self,
         events: I,
         diagnostics: &'a Diagnostics,
-    ) -> Checked<'a, Rewritten<'a, I>>
+    ) -> Checked<'a, Passed<'a, Rewritten<'a, I>>>
     where
         I: Iterator<Item = Event<'a>>,
     {
-        Checked::new(Rewritten::new(events, self), self, diagnostics)
+        Checked::new(Passed::new(Rewritten::new(events, self), self), self, diagnostics)
+    }
+
+    pub(crate) fn passes(&self) -> &[PassFactory] {
+        &self.passes
     }
 
     pub fn get(&self, name: &str) -> Option<&Processor> {

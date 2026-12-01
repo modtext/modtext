@@ -1,14 +1,91 @@
 //! Passes: stages which turn one stream of events into another.
 //!
-//! A pass is an iterator over events which wraps another.  Most events go straight through.
-//! When a processor has a rewrite, each of its blocks is gathered whole, handed to the rewrite,
-//! and replaced in the stream by whatever comes back.  That is how a processor gets to look
-//! ahead (a list deciding how to number its items) or to change text (without ever seeing
-//! formatted output).  Only the blocks of processors with rewrites are ever held in memory.
+//! There are two kinds, and both are iterators over events which wrap another.
+//!
+//! A processor's *rewrite* is given each of its blocks whole, and what it returns replaces the
+//! block in the stream.  That is how a processor gets to look ahead (a list deciding how to
+//! number its items) or to change text (without ever seeing formatted output).  Only the blocks
+//! of processors with rewrites are held in memory.
+//!
+//! A module's `Pass` sees every event of the document in order and keeps whatever it needs to
+//! between them, so it can do what takes the whole document: number things as they are met, or
+//! hold events back and add to them at the end.  It holds only what it chooses to.
 
 use crate::event::Event;
 use crate::module::Language;
 use std::collections::VecDeque;
+
+/// A pass over a whole document.  One is made afresh for each document.
+pub trait Pass {
+    /// Take the next event, and give whatever should stand in its place: itself, something
+    /// changed, nothing yet, or several events.
+    fn event<'a>(&mut self, event: Event<'a>, out: &mut Vec<Event<'a>>);
+
+    /// Give anything which was being held back, now that there are no more events.
+    fn finish<'a>(&mut self, _out: &mut Vec<Event<'a>>) {}
+}
+
+/// Makes a pass for one document.
+pub type PassFactory = Box<dyn Fn() -> Box<dyn Pass> + Send + Sync>;
+
+/// Runs the passes of a language over a stream of events, each over what the one before it
+/// gives.
+pub struct Passed<'a, I> {
+    events: I,
+    passes: Vec<Box<dyn Pass>>,
+    ready: VecDeque<Event<'a>>,
+    finished: bool,
+}
+
+impl<'a, I> Passed<'a, I> {
+    pub(crate) fn new(events: I, language: &'a Language) -> Self {
+        Passed {
+            events,
+            passes: language.passes().iter().map(|make| make()).collect(),
+            ready: VecDeque::new(),
+            finished: false,
+        }
+    }
+
+    /// Run events through the passes from the one at `from` onwards.
+    fn through(&mut self, from: usize, mut events: Vec<Event<'a>>) {
+        for pass in &mut self.passes[from..] {
+            let mut out = Vec::with_capacity(events.len());
+            for event in events {
+                pass.event(event, &mut out);
+            }
+            events = out;
+        }
+        self.ready.extend(events);
+    }
+}
+
+impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Passed<'a, I> {
+    type Item = Event<'a>;
+
+    fn next(&mut self) -> Option<Event<'a>> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                return Some(event);
+            }
+            if self.finished {
+                return None;
+            }
+            match self.events.next() {
+                Some(event) if self.passes.is_empty() => return Some(event),
+                Some(event) => self.through(0, vec![event]),
+                None => {
+                    self.finished = true;
+                    for index in 0..self.passes.len() {
+                        let mut held = Vec::new();
+                        self.passes[index].finish(&mut held);
+                        self.through(index + 1, held);
+                    }
+                }
+            }
+        }
+    }
+}
 
 pub struct Rewritten<'a, I> {
     events: I,

@@ -31,6 +31,10 @@ be written in.
 #) The *rewrite* pass hands each block of a processor which asks for it to that
 processor, whole, and replaces the block with what comes back.  This is how
 lists number their items.  Only those blocks are ever held in memory.
+#) A module's *passes* each see every event of the document in order and keep
+what they need between them.  This is what takes the whole document: footnotes
+are numbered here, in the order they are first met.  A pass holds only what it
+chooses to, so numbering holds a number for each name and nothing more.
 #) The *check* pass reports processors which are unknown, given the wrong
 parameters, or in the wrong place.
 #) A *sink* consumes the events: the HTML renderer, the long-form printer, or

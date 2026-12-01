@@ -807,3 +807,58 @@ fn braces_which_hold_blocks_close_on_a_line_of_their_own() {
     assert!(render(&items).0.matches("<ul>").count() < modtext::parser::MAX_NESTING);
     assert_round_trips(&items);
 }
+
+#[test]
+fn footnotes_are_numbered_in_the_order_they_are_met() {
+    let src = "One%FootnoteRef[\"zebra\"]{}, two%FootnoteRef[\"apple\"]{} and one again%FootnoteRef[\"zebra\"]{}.\n\n\
+               %Footnote[\"apple\"]{\nabout apples\n}\n\n%Footnote[\"zebra\"]{\nabout zebras\n}\n\n%Footnote[\"unused\"]{\nnobody asked\n}\n";
+    assert_eq!(
+        fragment(src),
+        "<p>One<sup><a href=\"#fn-zebra\">1</a></sup>, two<sup><a href=\"#fn-apple\">2</a></sup> \
+         and one again<sup><a href=\"#fn-zebra\">1</a></sup>.</p>\n\
+         <aside class=\"footnote\" id=\"fn-apple\"><sup>2</sup>\n<p>about apples</p>\n</aside>\n\
+         <aside class=\"footnote\" id=\"fn-zebra\"><sup>1</sup>\n<p>about zebras</p>\n</aside>\n\
+         <aside class=\"footnote\" id=\"fn-unused\"><sup>3</sup>\n<p>nobody asked</p>\n</aside>\n"
+    );
+    // The numbers are part of the document from then on, and numbering it again changes nothing.
+    assert!(long(src).starts_with("%Paragraph{One%FootnoteRef[\"zebra\", 1]{}, two%FootnoteRef[\"apple\", 2]{}"));
+    assert_round_trips(src);
+}
+
+#[test]
+fn a_pass_sees_the_whole_document_and_keeps_what_it_needs() {
+    use modtext::rewrite::Pass;
+    // Counts the paragraphs, and says how many there were at the end of the document.
+    #[derive(Default)]
+    struct Tally {
+        depth: usize,
+        paragraphs: usize,
+    }
+    impl Pass for Tally {
+        fn event<'a>(&mut self, event: Event<'a>, out: &mut Vec<Event<'a>>) {
+            match &event {
+                Event::Start(tag) => {
+                    self.depth += 1;
+                    self.paragraphs += usize::from(tag.processor == "Paragraph");
+                }
+                Event::End => {
+                    self.depth -= 1;
+                    // The document is ending: say the count before it does.
+                    if self.depth == 0 {
+                        out.push(Event::start("Paragraph", vec![], modtext::Span::new(0, 0)));
+                        out.push(Event::Text(format!("{} paragraphs", self.paragraphs).into()));
+                        out.push(Event::End);
+                    }
+                }
+                Event::Text(_) => {}
+            }
+            out.push(event);
+        }
+    }
+    let language = Language::new(standard::modules().into_iter().chain([Module::new("tally").pass(Tally::default)])).unwrap();
+    let diagnostics = Diagnostics::new();
+    let render = |src: &str| html::to_string(language.parse(src, &diagnostics), &language).unwrap();
+    assert_eq!(render("one\n\ntwo\n\n-) not one"), "<p>one</p>\n<p>two</p>\n<ul>\n<li>not one</li>\n</ul>\n<p>2 paragraphs</p>\n");
+    // Each document starts the count again.
+    assert_eq!(render("only"), "<p>only</p>\n<p>1 paragraphs</p>\n");
+}

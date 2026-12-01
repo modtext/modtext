@@ -4,7 +4,9 @@ use crate::event::{Event, Param, Tag};
 use crate::html::{escape, Context, Handling};
 use crate::markdown::Role;
 use crate::module::{Body, Capture, Language, Level, Module, ParamKind, Part, Processor, Sugar};
+use crate::rewrite::Pass;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Every standard module.  Add your own to these to extend the language.
 pub fn modules() -> Vec<Module> {
@@ -397,35 +399,74 @@ pub fn tables() -> Module {
         )
 }
 
-/// Footnotes: a reference within text, and the note it refers to by name.
+/// Numbers footnotes in the order they are first met, whether that is where one is referred
+/// to or where it is written.  The number is added after the name; a footnote which already
+/// has one keeps it.
+#[derive(Default)]
+struct NumberFootnotes {
+    numbers: HashMap<String, i64>,
+}
+
+impl Pass for NumberFootnotes {
+    fn event<'a>(&mut self, mut event: Event<'a>, out: &mut Vec<Event<'a>>) {
+        if let Event::Start(tag) = &mut event {
+            if matches!(tag.processor.as_ref(), FOOTNOTE | FOOTNOTE_REF) {
+                let next = self.numbers.len() as i64 + 1;
+                match tag.params.as_slice() {
+                    [Param::Str(name)] => {
+                        let number = *self.numbers.entry(name.to_string()).or_insert(next);
+                        tag.params.push(Param::Int(number));
+                    }
+                    [Param::Str(name), Param::Int(number)] => {
+                        self.numbers.entry(name.to_string()).or_insert(*number);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push(event);
+    }
+}
+
+const FOOTNOTE: &str = "Footnote";
+const FOOTNOTE_REF: &str = "FootnoteRef";
+
+/// Footnotes: a reference within text, and the note it refers to by name.  Each is given a
+/// number, which is what the reader sees.
 pub fn footnotes() -> Module {
-    fn name(tag: &Tag) -> Result<String, String> {
+    // The name, for the address; and what is shown, which is the number when there is one.
+    fn parts(tag: &Tag) -> Result<(String, String), String> {
         match tag.params.as_slice() {
-            [Param::Str(name)] => Ok(escape(name).into_owned()),
+            [Param::Str(name)] => Ok((escape(name).into_owned(), escape(name).into_owned())),
+            [Param::Str(name), Param::Int(number)] => Ok((escape(name).into_owned(), number.to_string())),
             _ => mismatch(),
         }
     }
+    let number = [ParamKind::Int { min: 1, max: i64::MAX }];
     Module::new("footnotes")
         .with(
-            Processor::inline("FootnoteRef")
+            Processor::inline(FOOTNOTE_REF)
                 .markdown(Role::FootnoteRef)
                 .params([ParamKind::Str])
+                .optional_params(number.clone())
                 .html(|tag, _| {
-                    let name = name(tag)?;
-                    Ok(Handling::wrap(format!("<sup><a href=\"#fn-{name}\">{name}</a></sup>"), ""))
+                    let (name, shown) = parts(tag)?;
+                    Ok(Handling::wrap(format!("<sup><a href=\"#fn-{name}\">{shown}</a></sup>"), ""))
                 }),
         )
         .with(
-            Processor::block("Footnote")
+            Processor::block(FOOTNOTE)
                 .markdown(Role::Footnote)
                 .body(Body::Blocks)
                 .params([ParamKind::Str])
+                .optional_params(number)
                 .html(|tag, _| {
-                    let name = name(tag)?;
-                    let open = format!("<aside class=\"footnote\" id=\"fn-{name}\"><sup>{name}</sup>\n");
+                    let (name, shown) = parts(tag)?;
+                    let open = format!("<aside class=\"footnote\" id=\"fn-{name}\"><sup>{shown}</sup>\n");
                     Ok(Handling::wrap(open, "</aside>\n"))
                 }),
         )
+        .pass(NumberFootnotes::default)
 }
 
 /// HTML which is part of the document as it stands: wherever HTML is what is being written, it
