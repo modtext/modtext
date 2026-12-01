@@ -4,34 +4,11 @@
 //! event stream; `Doc` reads it back as the same event stream, borrowing straight from the
 //! buffer.
 
-use crate::event::{Event, Param, Tag};
+use crate::event::{Event, Param, StreamError, Tag};
 use flatbuffers::{FlatBufferBuilder, ForwardsUOffset, Vector, VerifierOptions, WIPOffset};
 use schema::mod_text as fb;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt;
-
-#[derive(Debug, PartialEq)]
-pub enum BuildError {
-    /// Text or a block arrived outside the root block.
-    OutsideRoot,
-    /// An `End` arrived with no block open.
-    UnmatchedEnd,
-    /// The stream finished with blocks still open, or with no root block at all.
-    Incomplete,
-}
-
-impl fmt::Display for BuildError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            BuildError::OutsideRoot => "content outside the root block",
-            BuildError::UnmatchedEnd => "a block was ended that was never started",
-            BuildError::Incomplete => "the document has no root block or has unclosed blocks",
-        })
-    }
-}
-
-impl std::error::Error for BuildError {}
 
 /// Assigns each distinct name the next index, in order of first use.
 #[derive(Default)]
@@ -91,9 +68,9 @@ impl DocBuilder {
         }
     }
 
-    pub fn start(&mut self, processor: &str, params: &[Param]) -> Result<(), BuildError> {
+    pub fn start(&mut self, processor: &str, params: &[Param]) -> Result<(), StreamError> {
         if self.root.is_some() {
-            return Err(BuildError::OutsideRoot);
+            return Err(StreamError::OutsideRoot);
         }
         self.flush_text();
         let b = &mut self.builder;
@@ -135,17 +112,17 @@ impl DocBuilder {
         Ok(())
     }
 
-    pub fn text(&mut self, text: &str) -> Result<(), BuildError> {
+    pub fn text(&mut self, text: &str) -> Result<(), StreamError> {
         if self.stack.is_empty() {
-            return Err(BuildError::OutsideRoot);
+            return Err(StreamError::OutsideRoot);
         }
         self.text.push_str(text);
         Ok(())
     }
 
-    pub fn end(&mut self) -> Result<(), BuildError> {
+    pub fn end(&mut self) -> Result<(), StreamError> {
         self.flush_text();
-        let frame = self.stack.pop().ok_or(BuildError::UnmatchedEnd)?;
+        let frame = self.stack.pop().ok_or(StreamError::UnmatchedEnd)?;
         let parameters = Some(self.builder.create_vector(&frame.params));
         let body = Some(self.builder.create_vector(&frame.body));
         let args = fb::BlockArgs {
@@ -167,7 +144,7 @@ impl DocBuilder {
         Ok(())
     }
 
-    pub fn event(&mut self, event: &Event) -> Result<(), BuildError> {
+    pub fn event(&mut self, event: &Event) -> Result<(), StreamError> {
         match event {
             Event::Start(tag) => self.start(&tag.processor, &tag.params),
             Event::Text(text) => self.text(text),
@@ -193,10 +170,10 @@ impl DocBuilder {
     }
 
     /// Finish the document and return its bytes.
-    pub fn finish(mut self) -> Result<Vec<u8>, BuildError> {
+    pub fn finish(mut self) -> Result<Vec<u8>, StreamError> {
         let root = match self.root {
             Some(root) if self.stack.is_empty() => root,
-            _ => return Err(BuildError::Incomplete),
+            _ => return Err(StreamError::Incomplete),
         };
         let b = &mut self.builder;
         let processors: Vec<_> = self
@@ -223,7 +200,7 @@ impl DocBuilder {
 }
 
 /// Build a document from a complete event stream.
-pub fn build<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<Vec<u8>, BuildError> {
+pub fn build<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<Vec<u8>, StreamError> {
     let mut builder = DocBuilder::new();
     for event in events {
         builder.event(&event)?;
@@ -331,6 +308,7 @@ impl<'a> Events<'_, 'a> {
         Event::Start(Tag {
             processor: Cow::Borrowed(doc.processors[block.processor() as usize]),
             params,
+            span: None,
         })
     }
 }

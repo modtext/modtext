@@ -1,35 +1,16 @@
 //! A pulldown parser: an iterator of events over %Text source.
 //!
-//! The parser knows the *shape* of the sugar (which symbols open which blocks) but nothing about
-//! what any processor means; that is left to whoever consumes the events.  It works one
-//! top-level block (paragraph, heading, list, ...) at a time, and every piece of text it emits
-//! is a slice of the source.
+//! The rules it implements are the "Syntax reference" in README.mt.  It works one top-level
+//! block (paragraph, heading, list, ...) at a time, and every piece of text it emits is a slice
+//! of the source.
 //!
-//! Low-level form: `%Name[param, ...]{body}`.  Parameters and body are each optional, but at
-//! least one must be present (so a bare `%Text` in prose stays text).
-//!
-//! Sugar, by line:
-//!   `# Heading`        -> `%Heading[1]{...}` (one to six octothorpes)
-//!   `; comment`        -> `%Comment{...}`
-//!   ```` ```name ````  -> `%LiteralBlock[name]{...}` up to the closing fence
-//!   `1) item`          -> `%List{%Item["1"]{...}}` (a list starts at the top of a paragraph)
-//!   anything else      -> `%Paragraph{...}`, ended by a blank line
-//!
-//! Sugar, inline:
-//!   `*bold*` `/italic/` `_underline_` `~strikethrough~` -> `%Style[kind]{...}`
-//!   `` `text` `` and `` `[name] text` ``                    -> `%Literal{...}` / `%Literal[name]{...}`
-//!   `\x`                                                  -> the literal character `x`
-//!
-//! A style symbol only opens when it follows whitespace or punctuation and precedes a
-//! non-space, and only closes when it follows a non-space and precedes whitespace or
-//! punctuation.  A closer pairs with the nearest earlier opener of the same symbol in the same
-//! block body; openers left unpaired are plain text.
-//!
-//! Blocks and styles may nest `MAX_NESTING` deep; anything opened beyond that is plain text.
+//! The parser never fails.  Problems are reported to the `Diagnostics` it was given, and the
+//! stream it produces is well formed regardless.
 
-use crate::event::{Event, Param};
+use crate::diagnostics::Diagnostics;
+use crate::event::{Event, Param, Span};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::OnceLock;
 
 /// Which processors get special treatment while parsing.
@@ -84,36 +65,38 @@ enum State {
 pub struct Parser<'a> {
     src: &'a str,
     syntax: &'a Syntax,
-    /// Byte offset of the next unread line.
+    diagnostics: &'a Diagnostics,
+    /// Byte offset of the next unread text.
     pos: usize,
+    /// Whether `pos` is part way through a line, after a block which stood alone.
+    mid_line: bool,
     /// Events of the current top-level block.
     queue: VecDeque<Event<'a>>,
     state: State,
-    /// What is known about blocks which could run to the end of the source, kept across
-    /// top-level blocks so that the rest of the source is not rescanned for each one.
-    memo: Memo,
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(src: &'a str) -> Self {
-        Self::with_syntax(src, Syntax::standard())
+    pub fn new(src: &'a str, diagnostics: &'a Diagnostics) -> Self {
+        Self::with_syntax(src, Syntax::standard(), diagnostics)
     }
 
-    pub fn with_syntax(src: &'a str, syntax: &'a Syntax) -> Self {
+    pub fn with_syntax(src: &'a str, syntax: &'a Syntax, diagnostics: &'a Diagnostics) -> Self {
         Parser {
             src,
             syntax,
+            diagnostics,
             pos: 0,
+            mid_line: false,
             queue: VecDeque::new(),
             state: State::Start,
-            memo: Memo::default(),
         }
     }
 
     /// Parse the next top-level block into the queue.  Returns false at the end of the source.
     fn next_block(&mut self) -> bool {
         let src = self.src;
-        loop {
+        let mid_line = std::mem::take(&mut self.mid_line);
+        while !mid_line {
             if self.pos >= src.len() {
                 return false;
             }
@@ -125,20 +108,29 @@ impl<'a> Parser<'a> {
         }
         let start = self.pos;
         let (line, next) = line_at(src, start);
-        let mut p = Inline::new(src, self.syntax);
+        let line_span = Span::new(start, start + line.len());
+        let mut p = Inline::new(src, self.syntax, self.diagnostics);
 
-        if let Some(info) = line.strip_prefix("```") {
+        if mid_line {
+            self.paragraph(&mut p, start);
+        } else if let Some(info) = line.strip_prefix("```") {
             let mut content_end = src.len();
             let mut cursor = next;
+            let mut closed = false;
             self.pos = src.len();
             while cursor < src.len() {
                 let (l, n) = line_at(src, cursor);
                 if l.trim_end() == "```" {
                     content_end = cursor;
                     self.pos = n;
+                    closed = true;
                     break;
                 }
                 cursor = n;
+            }
+            if !closed {
+                self.diagnostics
+                    .report(Some(line_span), "this literal block is never closed");
             }
             let content = &src[next.min(content_end)..content_end];
             let content = content.strip_suffix('\n').unwrap_or(content);
@@ -149,30 +141,34 @@ impl<'a> Parser<'a> {
                 _ if is_ident(info) => vec![Param::Symbol(Cow::Borrowed(info))],
                 _ => vec![Param::Str(Cow::Borrowed(info))],
             };
-            p.out.push(Event::start("LiteralBlock", params));
+            let span = Span::new(start, self.pos);
+            p.out.push(Event::start("LiteralBlock", params, span));
             if !content.is_empty() {
                 p.out.push(Event::Text(Cow::Borrowed(content)));
             }
             p.out.push(Event::End);
         } else if let Some((level, text)) = heading(line) {
-            p.out.push(Event::start("Heading", vec![Param::Int(level as i64)]));
+            let params = vec![Param::Int(level as i64)];
+            p.out.push(Event::start("Heading", params, line_span));
             let at = offset(src, text);
             p.run(at, at + text.len(), 1);
             p.out.push(Event::End);
             self.pos = next;
         } else if let Some(text) = line.strip_prefix(';') {
             let text = text.strip_prefix(' ').unwrap_or(text);
-            p.out.push(Event::start("Comment", vec![]));
+            p.out.push(Event::start("Comment", vec![], line_span));
             if !text.is_empty() {
                 p.out.push(Event::Text(Cow::Borrowed(text)));
             }
             p.out.push(Event::End);
             self.pos = next;
         } else if self.standalone_block(&mut p, start) {
-            // A block standing on its own lines, e.g. a multi-line `%Comment{ ... }`.
+            // A block standing outside any paragraph, e.g. a multi-line `%Comment{ ... }`.
         } else if let Some((marker, rest)) = list_marker(line) {
-            p.out.push(Event::start("List", vec![]));
+            let list = p.out.len();
+            p.out.push(Event::start("List", vec![], line_span));
             let mut marker = marker;
+            let mut item_line = start;
             let mut item_start = offset(src, rest);
             let mut item_end = item_start + rest.len();
             let mut cursor = next;
@@ -182,7 +178,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if let Some((next_marker, rest)) = list_marker(l) {
-                    p.item(std::mem::replace(&mut marker, next_marker), item_start, item_end);
+                    let marker = std::mem::replace(&mut marker, next_marker);
+                    p.item(marker, item_line, item_start, item_end);
+                    item_line = cursor;
                     item_start = offset(src, rest);
                     item_end = item_start + rest.len();
                 } else {
@@ -190,53 +188,76 @@ impl<'a> Parser<'a> {
                 }
                 cursor = n;
             }
-            p.item(marker, item_start, item_end);
+            p.item(marker, item_line, item_start, item_end);
             p.out.push(Event::End);
+            p.set_span(list, Span::new(start, item_end));
             self.pos = cursor;
         } else {
-            let first = start + (line.len() - line.trim_start().len());
-            let mut end = start + line.trim_end().len();
-            let mut cursor = next;
-            while cursor < src.len() {
-                let (l, n) = line_at(src, cursor);
-                if !continues(l) {
-                    break;
-                }
-                end = cursor + l.trim_end().len();
-                cursor = n;
-            }
-            p.out.push(Event::start("Paragraph", vec![]));
-            p.run(first, end, 1);
-            p.out.push(Event::End);
-            self.pos = cursor;
+            self.paragraph(&mut p, start);
         }
 
         self.queue = p.out.into();
         true
     }
 
+    fn paragraph(&mut self, p: &mut Inline<'a>, start: usize) {
+        let src = self.src;
+        let (line, next) = line_at(src, start);
+        let first = start + (line.len() - line.trim_start().len());
+        let mut end = start + line.trim_end().len();
+        let mut cursor = next;
+        while cursor < src.len() {
+            let (l, n) = line_at(src, cursor);
+            if !continues(l) {
+                break;
+            }
+            end = cursor + l.trim_end().len();
+            cursor = n;
+        }
+        self.pos = cursor;
+        if first >= end {
+            return;
+        }
+        p.out.push(Event::start("Paragraph", vec![], Span::new(first, end)));
+        p.run(first, end, 1);
+        p.out.push(Event::End);
+    }
+
+    /// A line beginning with a block stands alone unless the block's processor is inline.
     fn standalone_block(&mut self, p: &mut Inline<'a>, start: usize) -> bool {
         let src = self.src;
-        if !src[start..].starts_with('%') {
+        let Some(rest) = src[start..].strip_prefix('%') else {
+            return false;
+        };
+        let name_end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(rest.len());
+        let name = &rest[..name_end];
+        if !is_ident(name)
+            || !rest[name_end..].starts_with(['[', '{'])
+            || self.syntax.inline.contains(name)
+        {
             return false;
         }
         p.pos = start;
         p.limit = src.len();
-        std::mem::swap(&mut p.memo, &mut self.memo);
-        let parsed = p.block();
-        std::mem::swap(&mut p.memo, &mut self.memo);
-        if parsed == Parsed::Block {
-            let end = p.pos;
-            let eol = src[end..].find('\n').map_or(src.len(), |i| end + i);
-            let inline = matches!(p.out.first(), Some(Event::Start(tag))
-                if self.syntax.inline.contains(tag.processor.as_ref()));
-            if !inline && src[end..eol].trim().is_empty() {
-                self.pos = (eol + 1).min(src.len());
-                return true;
-            }
+        p.depth = 0;
+        if !p.block() {
+            // Already reported; the line is read as a paragraph instead.
+            p.quiet = Some(start);
+            return false;
         }
-        p.out.clear();
-        false
+        // Anything left on the line begins a new paragraph.
+        let end = p.pos;
+        let eol = src[end..].find('\n').map_or(src.len(), |i| end + i);
+        let rest = &src[end..eol];
+        if rest.trim().is_empty() {
+            self.pos = (eol + 1).min(src.len());
+        } else {
+            self.pos = end + (rest.len() - rest.trim_start().len());
+            self.mid_line = true;
+        }
+        true
     }
 }
 
@@ -251,7 +272,8 @@ impl<'a> Iterator for Parser<'a> {
             match self.state {
                 State::Start => {
                     self.state = State::Body;
-                    return Some(Event::start("Document", vec![]));
+                    let span = Span::new(0, self.src.len());
+                    return Some(Event::start("Document", vec![], span));
                 }
                 State::Body => {
                     if !self.next_block() {
@@ -341,25 +363,8 @@ enum End {
     Brace,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Parsed {
-    Block,
-    /// Not a block; the `%` is plain text.
-    NotABlock,
-    /// A block whose body runs to the end of the text without closing.  Nothing enclosing it
-    /// can close either.
-    Unclosed,
-}
-
-/// Failures already discovered for one stretch of text, so that nothing is scanned twice.
-#[derive(Default)]
-struct Memo {
-    /// Blocks found not to close, by the offset of their `%`.
-    failed: HashMap<usize, Parsed>,
-    /// Braces a raw body scan found to have no partner, by offset.
-    unmatched: HashSet<usize>,
-    /// The same for braces read as markup, which follow different rules.
-    unmatched_inline: HashSet<usize>,
+fn is_special(b: u8) -> bool {
+    matches!(b, b'\\' | b'{' | b'}' | b'`' | b'%' | b'*' | b'/' | b'_' | b'~')
 }
 
 /// A style symbol which may yet turn out to open a style.
@@ -370,34 +375,33 @@ struct Opener {
     event: usize,
 }
 
-fn is_special(b: u8) -> bool {
-    matches!(b, b'\\' | b'{' | b'}' | b'`' | b'%' | b'*' | b'/' | b'_' | b'~')
-}
-
 /// Parses inline markup within `src[pos..limit]`, appending events to `out`.
 struct Inline<'a> {
     src: &'a str,
     syntax: &'a Syntax,
+    diagnostics: &'a Diagnostics,
     pos: usize,
     limit: usize,
-    /// How many `%Name{` bodies enclose the current position.
+    /// How many blocks enclose the current position.
     depth: usize,
     /// Style symbols still waiting for a closer, innermost last.
     open: Vec<Opener>,
-    memo: Memo,
+    /// The offset of a block whose problem has already been reported.
+    quiet: Option<usize>,
     out: Vec<Event<'a>>,
 }
 
 impl<'a> Inline<'a> {
-    fn new(src: &'a str, syntax: &'a Syntax) -> Self {
+    fn new(src: &'a str, syntax: &'a Syntax, diagnostics: &'a Diagnostics) -> Self {
         Inline {
             src,
             syntax,
+            diagnostics,
             pos: 0,
             limit: 0,
             depth: 0,
             open: Vec::new(),
-            memo: Memo::default(),
+            quiet: None,
             out: Vec::new(),
         }
     }
@@ -408,15 +412,27 @@ impl<'a> Inline<'a> {
         self.pos = start;
         self.limit = end;
         self.depth = depth;
-        self.memo = Memo::default();
         self.open.clear();
         self.nodes(End::Limit);
     }
 
-    fn item(&mut self, marker: Cow<'a, str>, start: usize, end: usize) {
-        self.out.push(Event::start("Item", vec![Param::Str(marker)]));
+    fn item(&mut self, marker: Cow<'a, str>, line: usize, start: usize, end: usize) {
+        let params = vec![Param::Str(marker)];
+        self.out.push(Event::start("Item", params, Span::new(line, end)));
         self.run(start, end, 2);
         self.out.push(Event::End);
+    }
+
+    fn set_span(&mut self, event: usize, span: Span) {
+        if let Event::Start(tag) = &mut self.out[event] {
+            tag.span = Some(span);
+        }
+    }
+
+    fn report(&self, origin: usize, end: usize, message: String) {
+        if self.quiet != Some(origin) {
+            self.diagnostics.report(Some(Span::new(origin, end)), message);
+        }
     }
 
     fn byte(&self, at: usize) -> Option<u8> {
@@ -463,8 +479,7 @@ impl<'a> Inline<'a> {
         before_ok && self.char_at(self.pos + 1).is_none_or(|c| !c.is_alphanumeric())
     }
 
-    /// Parse up to `end`.  Returns false if `end` is never reached, in which case the caller
-    /// rewinds and treats whatever opened this run as plain text.
+    /// Parse up to `end`.  Returns whether `end` was reached before the text ran out.
     fn nodes(&mut self, end: End) -> bool {
         // Styles pair up within one body; openers still pending at its end stay plain text.
         let scope = self.open.len();
@@ -474,14 +489,9 @@ impl<'a> Inline<'a> {
     }
 
     fn scan(&mut self, end: End, scope: usize) -> bool {
-        // Offsets of the plain-text braces open within this body.
-        let mut braces: Vec<usize> = Vec::new();
+        let mut open_braces = 0usize;
         loop {
             let Some(c) = self.byte(self.pos) else {
-                if end == End::Brace {
-                    // Every brace still open has no partner, whichever block asks later.
-                    self.memo.unmatched_inline.extend(braces);
-                }
                 return end == End::Limit;
             };
             let at = self.pos;
@@ -496,10 +506,8 @@ impl<'a> Inline<'a> {
                     self.pos = at + 1 + escaped;
                     continue;
                 }
-                b'{' => braces.push(at),
-                b'}' if !braces.is_empty() => {
-                    braces.pop();
-                }
+                b'{' => open_braces += 1,
+                b'}' if open_braces > 0 => open_braces -= 1,
                 b'}' if end == End::Brace => {
                     self.pos += 1;
                     return true;
@@ -507,23 +515,16 @@ impl<'a> Inline<'a> {
                 b'`' => {
                     let close = self.src[at + 1..self.limit].find('`');
                     if let Some(length) = close.filter(|&length| length > 0) {
-                        self.literal(at + 1, at + 1 + length);
+                        self.literal(at, at + 1 + length);
                         self.pos = at + 2 + length;
                         continue;
                     }
                 }
                 b'%' => {
-                    let mark = self.out.len();
-                    let parsed = self.block();
-                    if parsed == Parsed::Block {
+                    if self.block() {
                         continue;
                     }
-                    self.out.truncate(mark);
                     self.pos = at;
-                    if parsed == Parsed::Unclosed && end == End::Brace {
-                        self.memo.unmatched_inline.extend(braces);
-                        return false;
-                    }
                 }
                 _ if style_name(c as char).is_some() => {
                     let opener = if self.is_closer() {
@@ -535,10 +536,11 @@ impl<'a> Inline<'a> {
                     };
                     if let Some(index) = opener {
                         // Anything opened inside and still pending stays plain text.
-                        let event = self.open[index].event;
+                        let Opener { event, at: opened, .. } = self.open[index];
                         self.open.truncate(index);
                         let kind = Param::Symbol(Cow::Borrowed(style_name(c as char).unwrap()));
-                        self.out[event] = Event::start("Style", vec![kind]);
+                        let span = Span::new(opened, at + 1);
+                        self.out[event] = Event::start("Style", vec![kind], span);
                         self.out.push(Event::End);
                         self.pos = at + 1;
                         continue;
@@ -572,17 +574,12 @@ impl<'a> Inline<'a> {
         }
     }
 
-    /// Parse `%Name[params]{body}` starting at the `%`.  On failure the caller must rewind.
-    fn block(&mut self) -> Parsed {
+    /// Parse `%Name[params]{body}` starting at the `%`.  Returns false, having emitted nothing,
+    /// if this is not a block; the caller then treats the `%` as text.
+    fn block(&mut self) -> bool {
         let src = self.src;
         let origin = self.pos;
-        if let Some(&known) = self.memo.failed.get(&origin) {
-            return known;
-        }
-        if self.depth + self.open.len() >= MAX_NESTING {
-            return Parsed::NotABlock;
-        }
-        let start = self.pos + 1;
+        let start = origin + 1;
         let mut at = start;
         while let Some(c) = self.char_at(at) {
             if !(c.is_alphanumeric() || c == '_' || c == '-') {
@@ -591,32 +588,36 @@ impl<'a> Inline<'a> {
             at += c.len_utf8();
         }
         let name = &src[start..at];
-        if !is_ident(name) {
-            return Parsed::NotABlock;
+        let has_params = self.byte(at) == Some(b'[');
+        if !is_ident(name) || !(has_params || self.byte(at) == Some(b'{')) {
+            return false;
+        }
+        if self.depth + self.open.len() >= MAX_NESTING {
+            let message = format!("`%{name}` is nested more than {MAX_NESTING} deep");
+            self.report(origin, at, message);
+            return false;
         }
         self.pos = at;
         let mut params = Vec::new();
-        let has_params = self.byte(self.pos) == Some(b'[');
         if has_params {
             self.pos += 1;
             match self.params() {
                 Some(parsed) => params = parsed,
-                None => return Parsed::NotABlock,
+                None => {
+                    let end = self.pos.clamp(at + 1, self.limit);
+                    self.report(origin, end, format!("the parameters of `%{name}` cannot be read"));
+                    return false;
+                }
             }
         }
-        let has_body = self.byte(self.pos) == Some(b'{');
-        if !has_params && !has_body {
-            return Parsed::NotABlock;
-        }
-        self.out.push(Event::start(name, params));
+        let event = self.out.len();
+        self.out.push(Event::start(name, params, Span::new(origin, self.pos)));
         let children = self.out.len();
-        if has_body {
+        if self.byte(self.pos) == Some(b'{') {
             self.pos += 1;
-            let raw = self.syntax.raw.contains(name);
-            let closed = if raw {
+            let body = self.pos;
+            let closed = if self.syntax.raw.contains(name) {
                 self.raw_body()
-            } else if self.memo.unmatched_inline.contains(&(self.pos - 1)) {
-                false
             } else {
                 self.depth += 1;
                 let closed = self.nodes(End::Brace);
@@ -624,11 +625,7 @@ impl<'a> Inline<'a> {
                 closed
             };
             if !closed {
-                // A raw body reads braces by its own rules, so its failure says nothing about
-                // the blocks around it.
-                let failure = if raw { Parsed::NotABlock } else { Parsed::Unclosed };
-                self.memo.failed.insert(origin, failure);
-                return failure;
+                self.report(origin, body, format!("`%{name}{{` is never closed"));
             }
         }
         if self.syntax.containers.contains(name) {
@@ -645,7 +642,8 @@ impl<'a> Inline<'a> {
             }
         }
         self.out.push(Event::End);
-        Parsed::Block
+        self.set_span(event, Span::new(origin, self.pos));
+        true
     }
 
     fn skip_whitespace(&mut self) {
@@ -723,19 +721,13 @@ impl<'a> Inline<'a> {
     }
 
     /// Take a body verbatim up to the balancing `}`.  `\{`, `\}` and `\\` are unescaped.
+    /// Returns whether the body was closed before the text ran out.
     fn raw_body(&mut self) -> bool {
-        let opening = self.pos - 1;
-        if self.memo.unmatched.contains(&opening) {
-            return false;
-        }
-        // Offsets of the braces open within the body.
-        let mut open: Vec<usize> = Vec::new();
+        let mut depth = 0usize;
         let mut segment = self.pos;
         loop {
             let Some(c) = self.byte(self.pos) else {
-                // Every brace still open has no partner, whichever block asks about it later.
-                self.memo.unmatched.insert(opening);
-                self.memo.unmatched.extend(open);
+                self.text(segment, self.pos);
                 return false;
             };
             match c {
@@ -745,25 +737,24 @@ impl<'a> Inline<'a> {
                     self.pos += 2;
                     continue;
                 }
-                b'}' if open.is_empty() => {
+                b'}' if depth == 0 => {
                     self.text(segment, self.pos);
                     self.pos += 1;
                     return true;
                 }
-                b'{' => open.push(self.pos),
-                b'}' => {
-                    open.pop();
-                }
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
                 _ => {}
             }
             self.pos += 1;
         }
     }
 
-    /// `` `text` `` or `` `[processor] text` ``, given the range between the backticks.
-    fn literal(&mut self, start: usize, end: usize) {
+    /// `` `text` `` or `` `[processor] text` ``, given the offsets of the two backticks.
+    fn literal(&mut self, open: usize, close: usize) {
         let src = self.src;
-        let content = &src[start..end];
+        let span = Span::new(open, close + 1);
+        let content = &src[open + 1..close];
         let named = content
             .strip_prefix('[')
             .and_then(|rest| rest.split_once("] "))
@@ -771,11 +762,11 @@ impl<'a> Inline<'a> {
         match named {
             Some((name, text)) => {
                 let name = Param::Symbol(Cow::Borrowed(name));
-                self.out.push(Event::start("Literal", vec![name]));
+                self.out.push(Event::start("Literal", vec![name], span));
                 self.out.push(Event::Text(Cow::Borrowed(text)));
             }
             None => {
-                self.out.push(Event::start("Literal", vec![]));
+                self.out.push(Event::start("Literal", vec![], span));
                 self.out.push(Event::Text(Cow::Borrowed(content)));
             }
         }

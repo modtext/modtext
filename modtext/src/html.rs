@@ -3,7 +3,7 @@
 //! Rendering is a single pass over an event stream, writing output as it goes.  Nothing is
 //! buffered unless a processor asks to capture its body.
 
-use crate::event::{Event, Param, Tag};
+use crate::event::{Balance, Event, Param, StreamError, Tag};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -12,8 +12,8 @@ use std::io;
 #[derive(Debug)]
 pub enum RenderError {
     Processor { processor: String, message: String },
-    /// The event stream ended a block it never started, or left one open.
-    Unbalanced,
+    /// The events were not one well-formed document.
+    Stream(StreamError),
     Io(io::Error),
 }
 
@@ -21,13 +21,19 @@ impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RenderError::Processor { processor, message } => write!(f, "%{processor}: {message}"),
-            RenderError::Unbalanced => f.write_str("unbalanced event stream"),
+            RenderError::Stream(e) => e.fmt(f),
             RenderError::Io(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for RenderError {}
+
+impl From<StreamError> for RenderError {
+    fn from(e: StreamError) -> Self {
+        RenderError::Stream(e)
+    }
+}
 
 impl From<io::Error> for RenderError {
     fn from(e: io::Error) -> Self {
@@ -104,6 +110,7 @@ impl Registry {
         let mut scopes: Vec<(Cow<'a, str>, Scope)> = Vec::new();
         let mut captures: Vec<String> = Vec::new();
         let mut skipping = 0usize;
+        let mut balance = Balance::default();
         let mut emit = |captures: &mut Vec<String>, text: &str| match captures.last_mut() {
             Some(buffer) => {
                 buffer.push_str(text);
@@ -113,6 +120,11 @@ impl Registry {
         };
 
         for event in events {
+            match &event {
+                Event::Start(_) => balance.start()?,
+                Event::Text(_) => balance.text()?,
+                Event::End => balance.end()?,
+            }
             if skipping > 0 {
                 match event {
                     Event::Start(_) => skipping += 1,
@@ -142,7 +154,7 @@ impl Registry {
                     }
                 }
                 Event::Text(text) => emit(&mut captures, &escape(&text))?,
-                Event::End => match scopes.pop().ok_or(RenderError::Unbalanced)?.1 {
+                Event::End => match scopes.pop().ok_or(StreamError::UnmatchedEnd)?.1 {
                     Scope::Close(close) => emit(&mut captures, &close)?,
                     Scope::Capture(finish) => {
                         let body = captures.pop().unwrap_or_default();
@@ -151,11 +163,7 @@ impl Registry {
                 },
             }
         }
-        if scopes.is_empty() && skipping == 0 {
-            Ok(())
-        } else {
-            Err(RenderError::Unbalanced)
-        }
+        Ok(balance.finish()?)
     }
 
     /// The default %Text module set, rendering to HTML.

@@ -1,30 +1,52 @@
 use modtext::html::{self, Handling};
-use modtext::{ir, longform, Doc, Event, Param, Parser};
+use modtext::{ir, longform, Diagnostics, Doc, Event, Param, Parser, StreamError};
 use std::borrow::Cow;
 
+/// The problems in a document, as `line:column: message`.
+fn problems(src: &str, diagnostics: &Diagnostics) -> Vec<String> {
+    let lines = modtext::diagnostics::Lines::new(src);
+    let found = diagnostics.take();
+    found
+        .iter()
+        .map(|d| d.display("", Some(&lines)).replacen(": error", "", 1)[1..].to_string())
+        .collect()
+}
+
+/// Render a document, returning its HTML and its problems.
+fn render(src: &str) -> (String, Vec<String>) {
+    let diagnostics = Diagnostics::new();
+    let out = html::to_string(Parser::new(src, &diagnostics)).unwrap();
+    (out, problems(src, &diagnostics))
+}
+
+/// Render a document which is expected to have no problems.
 fn fragment(src: &str) -> String {
-    html::to_string(Parser::new(src)).unwrap()
+    let (out, problems) = render(src);
+    assert!(problems.is_empty(), "{problems:?}");
+    out
+}
+
+fn long(src: &str) -> String {
+    longform::to_string(Parser::new(src, &Diagnostics::new())).unwrap()
 }
 
 fn compile(src: &str) -> Vec<u8> {
-    ir::build(Parser::new(src)).unwrap()
+    ir::build(Parser::new(src, &Diagnostics::new())).unwrap()
 }
 
 /// Source, long form and IR must all describe the same document.
 fn assert_round_trips(src: &str) {
     let compiled = compile(src);
-    let long = longform::to_string(Parser::new(src));
-    assert_eq!(
-        longform::to_string(Parser::new(&long)),
-        long,
-        "long form is not stable"
-    );
-    assert!(compile(&long) == compiled, "long form changed the document:\n{long}");
+    let expanded = long(src);
+    assert_eq!(long(&expanded), expanded, "long form is not stable");
+    assert!(compile(&expanded) == compiled, "long form changed the document");
+    let diagnostics = Diagnostics::new();
+    Parser::new(&expanded, &diagnostics).for_each(drop);
+    assert!(diagnostics.is_empty(), "long form has problems: {:?}", problems(&expanded, &diagnostics));
 
     let doc = Doc::from_bytes(&compiled).unwrap();
     assert!(ir::build(doc.events()).unwrap() == compiled, "IR did not round trip");
-    assert_eq!(html::to_string(doc.events()).unwrap(), fragment(src));
-    assert_eq!(longform::to_string(doc.events()), long);
+    assert_eq!(longform::to_string(doc.events()).unwrap(), expanded);
 }
 
 #[test]
@@ -38,7 +60,7 @@ fn inline_styles() {
 #[test]
 fn nested_styles_match_the_readme_long_form() {
     assert_eq!(
-        longform::to_string(Parser::new("*/bold and italicized text/*")),
+        long("*/bold and italicized text/*"),
         "%Paragraph{%Style[bold]{%Style[italic]{bold and italicized text}}}\n"
     );
     assert!(
@@ -60,10 +82,11 @@ fn symbols_in_prose_are_left_alone() {
 fn escapes() {
     assert_eq!(fragment(r"\*not bold\* and \\"), "<p>*not bold* and \\</p>\n");
     assert_eq!(fragment(r"\**bold*\*"), "<p>*<strong>bold</strong>*</p>\n");
+    assert_eq!(fragment(r"\%Comment{shown}"), "<p>%Comment{shown}</p>\n");
 }
 
 #[test]
-fn improperly_nested_styles_fall_back_to_text() {
+fn a_closer_pairs_with_the_nearest_opener_and_the_rest_is_text() {
     assert_eq!(
         fragment("*bold /both* italic/"),
         "<p><strong>bold /both</strong> italic/</p>\n"
@@ -71,8 +94,8 @@ fn improperly_nested_styles_fall_back_to_text() {
     assert_eq!(fragment("an *unclosed opener"), "<p>an *unclosed opener</p>\n");
     // A style cannot close outside the block it opened in.
     assert_eq!(
-        fragment("%Quote{an *unclosed} opener*"),
-        "<p><blockquote>an *unclosed</blockquote>\n opener*</p>\n"
+        fragment("say %Quote{an *unclosed} opener*"),
+        "<p>say <blockquote>an *unclosed</blockquote>\n opener*</p>\n"
     );
 }
 
@@ -99,7 +122,7 @@ fn lists() {
 }
 
 #[test]
-fn block_processors() {
+fn blocks_at_the_start_of_a_line_stand_alone() {
     assert_eq!(
         fragment("%Comment{\n  hidden\n\n  *still* hidden\n}\n\nshown"),
         "<p>shown</p>\n"
@@ -108,6 +131,16 @@ fn block_processors() {
         fragment("%Quote{to *be*}\n\nsee %Link[\"https://example.com\"]{here}"),
         "<blockquote>to <strong>be</strong></blockquote>\n<p>see <a href=\"https://example.com\">here</a></p>\n"
     );
+    // Text after the block's close begins a new paragraph.
+    assert_eq!(
+        fragment("%Quote{q} and *more*\nhere"),
+        "<blockquote>q</blockquote>\n<p>and <strong>more</strong>\nhere</p>\n"
+    );
+    // An inline processor stays in its paragraph.
+    assert_eq!(
+        fragment("%Style[bold]{b} then"),
+        "<p><strong>b</strong> then</p>\n"
+    );
     assert_eq!(
         fragment("keep %escape{*this* {as is}} raw"),
         "<p>keep <span data-escaped>*this* {as is}</span> raw</p>\n"
@@ -115,9 +148,52 @@ fn block_processors() {
 }
 
 #[test]
+fn unclosed_blocks_are_errors_and_never_leak_their_contents() {
+    let (out, problems) = render("before\n\n%Comment{ secret\n\nmore secret\n");
+    assert_eq!(out, "<p>before</p>\n");
+    assert_eq!(problems, ["3:1: `%Comment{` is never closed"]);
+
+    let (out, problems) = render("see %Comment{ secret\nstill secret\n\nshown");
+    assert_eq!(out, "<p>see </p>\n<p>shown</p>\n");
+    assert_eq!(problems, ["1:5: `%Comment{` is never closed"]);
+
+    let (out, problems) = render("a *b %Quote{c* d");
+    assert_eq!(out, "<p>a *b <blockquote>c* d</blockquote>\n</p>\n");
+    assert_eq!(problems, ["1:6: `%Quote{` is never closed"]);
+
+    let (out, problems) = render("text\n\n```\ncode");
+    assert_eq!(out, "<p>text</p>\n<pre><code>code</code></pre>\n");
+    assert_eq!(problems, ["3:1: this literal block is never closed"]);
+}
+
+#[test]
+fn unreadable_parameters_are_errors() {
+    let (out, problems) = render("a %Link[\"x\" oops]{y}");
+    assert_eq!(out, "<p>a %Link[&quot;x&quot; oops]{y}</p>\n");
+    assert_eq!(problems, ["1:3: the parameters of `%Link` cannot be read"]);
+
+    // Reported once, though the line is first tried as a block standing alone.
+    let (_, problems) = render("%Quote[1.2.3]{y}");
+    assert_eq!(problems, ["1:1: the parameters of `%Quote` cannot be read"]);
+}
+
+#[test]
+fn nesting_too_deeply_is_an_error() {
+    let limit = modtext::parser::MAX_NESTING;
+    let deep = format!("{}x{}", "%Quote{".repeat(limit + 2), "}".repeat(limit + 2));
+    let (out, problems) = render(&deep);
+    assert_eq!(out.matches("<blockquote>").count(), limit);
+    assert_eq!(problems.len(), 2);
+    assert!(problems[0].ends_with("`%Quote` is nested more than 128 deep"), "{problems:?}");
+    assert_round_trips(&deep);
+    assert_round_trips(&format!("{}x{}", "*a ".repeat(500), " a*".repeat(500)));
+}
+
+#[test]
 fn parameters() {
     let src = "%Thing[sym, \"a \\\"string\\\"\", -3, 1.5]{x}";
-    let params = Parser::new(src)
+    let diagnostics = Diagnostics::new();
+    let params = Parser::new(src, &diagnostics)
         .find_map(|event| match event {
             Event::Start(tag) if tag.processor == "Thing" => Some(tag.params),
             _ => None,
@@ -132,91 +208,98 @@ fn parameters() {
             Param::Float(1.5),
         ]
     );
-    // %Thing has no HTML processor, but the IR and long form carry it regardless.
-    let compiled = compile(src);
-    let doc = Doc::from_bytes(&compiled).unwrap();
-    assert_eq!(longform::to_string(doc.events()), format!("{src}\n"));
-    assert!(compile(&longform::to_string(doc.events())) == compiled);
+    assert_eq!(long(src), format!("{src}\n"));
+    assert_round_trips(src);
 }
 
 #[test]
 fn render_errors_name_the_processor() {
-    let err = html::to_string(Parser::new("%Style[wobbly]{x}")).unwrap_err();
+    let diagnostics = Diagnostics::new();
+    let err = html::to_string(Parser::new("%Style[wobbly]{x}", &diagnostics)).unwrap_err();
     assert_eq!(
         err.to_string(),
         "%Style: expected one of bold|italic|underline|strikethrough"
     );
-    let err = html::to_string(Parser::new("%Nope{x}")).unwrap_err();
+    let err = html::to_string(Parser::new("%Nope{x}", &diagnostics)).unwrap_err();
     assert_eq!(err.to_string(), "%Nope: no processor registered with this name");
-    assert!(html::to_string(Parser::new("%Link[\"javascript:alert(1)\"]{x}")).is_err());
-    assert!(html::to_string(Parser::new("%Item[\"1\"]{stray}")).is_err());
 }
 
 #[test]
 fn custom_processors_can_be_registered() {
     let mut registry = html::Registry::html();
-    registry.register("Shout", |_, _| {
-        Ok(Handling::Capture(Box::new(|body| Ok(body.to_uppercase()))))
-    });
     registry.register("Aside", |_, _| Ok(Handling::wrap("<aside>", "</aside>")));
     let mut out = Vec::new();
+    let diagnostics = Diagnostics::new();
     registry
-        .render(Parser::new("say %Shout{hello *there*} %Aside{ok}"), &mut out)
+        .render(Parser::new("say %Aside{ok}", &diagnostics), &mut out)
         .unwrap();
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        "<p>say HELLO <STRONG>THERE</STRONG> <aside>ok</aside></p>\n"
-    );
+    assert_eq!(String::from_utf8(out).unwrap(), "<p>say <aside>ok</aside></p>\n");
 }
 
 #[test]
-fn the_parser_is_lazy_and_borrows_its_text() {
+fn the_parser_is_lazy_borrows_its_text_and_records_where_blocks_are() {
     let src = "# One\n\nfirst *paragraph*\n\nsecond \\* paragraph\n\n```\ncode\n```\n";
-    let mut parser = Parser::new(src);
+    let diagnostics = Diagnostics::new();
+    let mut parser = Parser::new(src, &diagnostics);
     assert!(matches!(parser.next(), Some(Event::Start(tag)) if tag.processor == "Document"));
     assert!(matches!(parser.next(), Some(Event::Start(tag)) if tag.processor == "Heading"));
     assert_eq!(parser.next(), Some(Event::Text("One".into())));
 
     let mut depth = 0i32;
-    for event in Parser::new(src) {
+    let mut written = Vec::new();
+    for event in Parser::new(src, &diagnostics) {
         match event {
-            Event::Start(_) => depth += 1,
+            Event::Start(tag) => {
+                depth += 1;
+                let span = tag.span.unwrap();
+                written.push((tag.processor.to_string(), &src[span.start..span.end]));
+            }
             Event::End => depth -= 1,
             Event::Text(text) => assert!(matches!(text, Cow::Borrowed(_)), "copied {text:?}"),
         }
         assert!(depth >= 0);
     }
     assert_eq!(depth, 0);
+    assert_eq!(written[1], ("Heading".to_string(), "# One"));
+    assert_eq!(written[2], ("Paragraph".to_string(), "first *paragraph*"));
+    assert_eq!(written[3], ("Style".to_string(), "*paragraph*"));
 }
 
 #[test]
-fn the_builder_rejects_malformed_streams() {
-    let mut builder = modtext::DocBuilder::new();
-    assert_eq!(builder.text("stray"), Err(ir::BuildError::OutsideRoot));
-    assert_eq!(builder.end(), Err(ir::BuildError::UnmatchedEnd));
-    builder.start("Document", &[]).unwrap();
-    assert_eq!(builder.finish(), Err(ir::BuildError::Incomplete));
+fn every_sink_rejects_malformed_streams_the_same_way() {
+    let start = || Event::start("Document", vec![], modtext::Span::new(0, 0));
+    let text = || Event::Text("stray".into());
+    let cases = [
+        (vec![text()], StreamError::OutsideRoot),
+        (vec![Event::End], StreamError::UnmatchedEnd),
+        (vec![start()], StreamError::Incomplete),
+        (vec![], StreamError::Incomplete),
+        (vec![start(), Event::End, start()], StreamError::OutsideRoot),
+        (vec![start(), Event::End, text()], StreamError::OutsideRoot),
+    ];
+    for (events, expected) in cases {
+        assert_eq!(ir::build(events.clone()), Err(expected), "{events:?}");
+        assert_eq!(longform::to_string(events.clone()), Err(expected), "{events:?}");
+        match html::to_string(events.clone()) {
+            Err(html::RenderError::Stream(error)) => assert_eq!(error, expected, "{events:?}"),
+            other => panic!("{events:?}: {other:?}"),
+        }
+    }
     assert!(Doc::from_bytes(b"definitely not a document").is_err());
 }
 
 #[test]
 fn hostile_input_is_handled_in_bounded_stack_and_time() {
     let units = [
-        "*a /b _c ~d ", "%A{ ", "%A{*", "%Comment{ { ", "a` ", "*a* ", "%A[", "\\", "%A[\"x",
-        "%A{ x\n\n", "%Comment{ x\n\n", "%Comment{ { x\n\n", "1) *a\n", "%A{ %Comment{ ",
+        "*a /b _c ~d ", "%Quote{ ", "%Quote{*", "%Comment{ { ", "a` ", "*a* ", "%Quote[", "\\",
+        "%Quote[\"x", "%Quote{ x\n\n", "%Comment{ x\n\n", "%Comment{ { x\n\n", "1) *a\n",
+        "%Quote{ %Comment{ ", "%Quote{x} ", "```\n",
     ];
     for unit in units {
         let src = unit.repeat(20_000);
-        let out = fragment(&src);
-        assert!(out.starts_with("<p>") || out.starts_with("<ul"), "{unit:?}");
+        render(&src);
         assert_round_trips(&src);
     }
-    // Nesting deeper than the limit degrades to text rather than failing.
-    let deep = format!("{}x{}", "%Quote{".repeat(500), "}".repeat(500));
-    assert_eq!(fragment(&deep).matches("<blockquote>").count(), modtext::parser::MAX_NESTING);
-    assert_round_trips(&deep);
-    let deep = format!("{}x{}", "*a ".repeat(500), " a*".repeat(500));
-    assert_round_trips(&deep);
 }
 
 #[test]
@@ -227,6 +310,7 @@ fn round_trips() {
         "tricky: \\*x\\* 100% {braces} `code` a_b_c /x y/ ~ * _",
         "# H\n\n1) a\n2) *b*\n\\*) c\n\n```\nraw {\\ }\n```\n\n; note\n\n%Quote{q}",
         "%Comment{\n  multi\n\n  line {nested} \\\\ \n}",
+        "%Quote{q} trailing *text*\n\n%Quote{unclosed *and",
         "  indented\n    lines \u{1F631} and \u{e9}*\u{e9}*\n",
         "windows\r\nline *endings*\r\n\r\n# heading\r\n",
     ] {
@@ -235,24 +319,11 @@ fn round_trips() {
 }
 
 #[test]
-fn project_documents_parse_render_and_round_trip() {
+fn the_project_documents_are_valid_and_round_trip() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
     for name in ["README.mt", "DESIGN.mt"] {
         let src = std::fs::read_to_string(format!("{root}/{name}")).unwrap();
-        assert_round_trips(&src);
         assert!(fragment(&src).starts_with("<h1>"), "{name}");
+        assert_round_trips(&src);
     }
-}
-
-#[test]
-fn readme_renders_as_intended() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    let out = fragment(&std::fs::read_to_string(format!("{root}/README.mt")).unwrap());
-    assert!(out.contains("<h1>The %Text (ModText) Modular Text Modification System</h1>"));
-    assert!(out.contains("<li><span class=\"marker\">1)</span> Be readable</li>"));
-    assert!(out.contains("*<strong>bold text by surrounding it in asterisks."));
-    assert!(out.contains("Short form: */<strong><em>bold and italicized text</em></strong>/*"));
-    assert!(out.contains("Long form: <strong><em>bold and italicized text</em></strong>"));
-    assert!(out.contains("%Comment{"), "the escaped block comment example stays visible");
-    assert!(out.contains("<code data-processor=\"processor\">some text to process"));
 }

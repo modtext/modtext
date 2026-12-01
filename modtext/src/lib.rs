@@ -10,12 +10,14 @@
 //! Any source can feed any sink, so source can be formatted without ever building the IR, and
 //! a stored IR can be formatted or printed without ever seeing source.
 
+pub mod diagnostics;
 pub mod event;
 pub mod html;
 pub mod ir;
 pub mod longform;
 pub mod parser;
 
-pub use event::{Event, Param, Tag};
+pub use diagnostics::{Diagnostic, Diagnostics};
+pub use event::{Event, Param, Span, StreamError, Tag};
 pub use ir::{Doc, DocBuilder};
 pub use parser::Parser;
