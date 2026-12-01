@@ -98,38 +98,32 @@ pub fn document() -> Module {
             Processor::inline("Image")
                 .markdown(Role::Image)
                 .params([ParamKind::Str])
-                .optional_params([ParamKind::Str])
-                .html(|tag, _| {
-                    let open = match tag.params.as_slice() {
-                        [Param::Str(address), ..] if !may_follow(address, true) => {
-                            return Ok(unfollowed(address));
-                        }
-                        [Param::Str(address)] => format!("<img src=\"{}\" alt=\"", escape(address)),
-                        [Param::Str(address), Param::Str(title)] => {
-                            format!("<img src=\"{}\" title=\"{}\" alt=\"", escape(address), escape(title))
-                        }
-                        _ => return mismatch(),
-                    };
-                    Ok(Handling::TextOnly {
-                        open: open.into(),
-                        close: "\">".into(),
-                    })
+                .named_param("title", ParamKind::Str)
+                .html(|tag, _| match tag.params.as_slice() {
+                    [Param::Str(address)] if !may_follow(address, true) => Ok(unfollowed(address)),
+                    [Param::Str(address)] => {
+                        let title = tag.named_str("title").map(|title| format!(" title=\"{}\"", escape(title)));
+                        let open = format!("<img src=\"{}\"{} alt=\"", escape(address), title.unwrap_or_default());
+                        Ok(Handling::TextOnly {
+                            open: open.into(),
+                            close: "\">".into(),
+                        })
+                    }
+                    _ => mismatch(),
                 }),
         )
         .with(
             Processor::inline("Link")
                 .markdown(Role::Link)
                 .params([ParamKind::Str])
-                .optional_params([ParamKind::Str])
+                .named_param("title", ParamKind::Str)
                 .html(|tag, _| match tag.params.as_slice() {
-                    [Param::Str(url), ..] if !may_follow(url, false) => Ok(unfollowed(url)),
+                    [Param::Str(url)] if !may_follow(url, false) => Ok(unfollowed(url)),
                     [Param::Str(url)] => {
-                        Ok(Handling::wrap(format!("<a href=\"{}\">", escape(url)), "</a>"))
+                        let title = tag.named_str("title").map(|title| format!(" title=\"{}\"", escape(title)));
+                        let open = format!("<a href=\"{}\"{}>", escape(url), title.unwrap_or_default());
+                        Ok(Handling::wrap(open, "</a>"))
                     }
-                    [Param::Str(url), Param::Str(title)] => Ok(Handling::wrap(
-                        format!("<a href=\"{}\" title=\"{}\">", escape(url), escape(title)),
-                        "</a>",
-                    )),
                     _ => mismatch(),
                 }),
         )
@@ -188,6 +182,7 @@ fn hand_over<'a>(mut block: Vec<Event<'a>>, language: &Language) -> Vec<Event<'a
     block[0] = Event::Start(Tag {
         processor: Cow::Owned(target.name().to_string()),
         params: Vec::new(),
+        named: Vec::new(),
         span,
     });
     // A block of text standing on its own is a paragraph.
@@ -197,6 +192,7 @@ fn hand_over<'a>(mut block: Vec<Event<'a>>, language: &Language) -> Vec<Event<'a
             Event::Start(Tag {
                 processor: Cow::Owned(paragraph.to_string()),
                 params: Vec::new(),
+                named: Vec::new(),
                 span,
             }),
         );
@@ -340,14 +336,14 @@ pub fn lists() -> Module {
             Processor::block("Item")
                 .markdown(Role::Item)
                 .params([ParamKind::Str])
-                .optional_params([ParamKind::OneOf(&["done", "todo"])])
+                .named_param("task", ParamKind::OneOf(&["done", "todo"]))
                 .inside("List")
                 .html(|tag, context| {
                     let Some(Param::Str(marker)) = tag.params.first() else {
                         return mismatch();
                     };
                     // An item which is a task shows whether it is done instead of its marker.
-                    if let Some(Param::Symbol(task)) = tag.params.get(1) {
+                    if let Some(task) = tag.named_str("task") {
                         let checked = if task == "done" { " checked" } else { "" };
                         let open = format!("<li><input type=\"checkbox\" disabled{checked}> ");
                         return Ok(Handling::wrap(open, "</li>\n"));
@@ -412,15 +408,16 @@ impl Pass for NumberFootnotes {
         if let Event::Start(tag) = &mut event {
             if matches!(tag.processor.as_ref(), FOOTNOTE | FOOTNOTE_REF) {
                 let next = self.numbers.len() as i64 + 1;
-                match tag.params.as_slice() {
-                    [Param::Str(name)] => {
-                        let number = *self.numbers.entry(name.to_string()).or_insert(next);
-                        tag.params.push(Param::Int(number));
+                if let [Param::Str(name)] = tag.params.as_slice() {
+                    match tag.named("number") {
+                        Some(Param::Int(number)) => {
+                            self.numbers.entry(name.to_string()).or_insert(*number);
+                        }
+                        _ => {
+                            let number = *self.numbers.entry(name.to_string()).or_insert(next);
+                            tag.named.push((Cow::Borrowed("number"), Param::Int(number)));
+                        }
                     }
-                    [Param::Str(name), Param::Int(number)] => {
-                        self.numbers.entry(name.to_string()).or_insert(*number);
-                    }
-                    _ => {}
                 }
             }
         }
@@ -436,19 +433,19 @@ const FOOTNOTE_REF: &str = "FootnoteRef";
 pub fn footnotes() -> Module {
     // The name, for the address; and what is shown, which is the number when there is one.
     fn parts(tag: &Tag) -> Result<(String, String), String> {
-        match tag.params.as_slice() {
-            [Param::Str(name)] => Ok((escape(name).into_owned(), escape(name).into_owned())),
-            [Param::Str(name), Param::Int(number)] => Ok((escape(name).into_owned(), number.to_string())),
+        match (tag.params.as_slice(), tag.named("number")) {
+            ([Param::Str(name)], Some(Param::Int(number))) => Ok((escape(name).into_owned(), number.to_string())),
+            ([Param::Str(name)], _) => Ok((escape(name).into_owned(), escape(name).into_owned())),
             _ => mismatch(),
         }
     }
-    let number = [ParamKind::Int { min: 1, max: i64::MAX }];
+    let number = ParamKind::Int { min: 1, max: i64::MAX };
     Module::new("footnotes")
         .with(
             Processor::inline(FOOTNOTE_REF)
                 .markdown(Role::FootnoteRef)
                 .params([ParamKind::Str])
-                .optional_params(number.clone())
+                .named_param("number", number.clone())
                 .html(|tag, _| {
                     let (name, shown) = parts(tag)?;
                     Ok(Handling::wrap(format!("<sup><a href=\"#fn-{name}\">{shown}</a></sup>"), ""))
@@ -459,7 +456,7 @@ pub fn footnotes() -> Module {
                 .markdown(Role::Footnote)
                 .body(Body::Blocks)
                 .params([ParamKind::Str])
-                .optional_params(number)
+                .named_param("number", number)
                 .html(|tag, _| {
                     let (name, shown) = parts(tag)?;
                     let open = format!("<aside class=\"footnote\" id=\"fn-{name}\"><sup>{shown}</sup>\n");

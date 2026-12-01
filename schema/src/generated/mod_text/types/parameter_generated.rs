@@ -20,6 +20,7 @@ impl<'a> ::flatbuffers::Follow<'a> for Parameter<'a> {
 impl<'a> Parameter<'a> {
   pub const VT_VALUE_TYPE: ::flatbuffers::VOffsetT = 4;
   pub const VT_VALUE: ::flatbuffers::VOffsetT = 6;
+  pub const VT_NAME: ::flatbuffers::VOffsetT = 8;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -28,9 +29,10 @@ impl<'a> Parameter<'a> {
   #[allow(unused_mut)]
   pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
     _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
-    args: &'args ParameterArgs
+    args: &'args ParameterArgs<'args>
   ) -> ::flatbuffers::WIPOffset<Parameter<'bldr>> {
     let mut builder = ParameterBuilder::new(_fbb);
+    if let Some(x) = args.name { builder.add_name(x); }
     if let Some(x) = args.value { builder.add_value(x); }
     builder.add_value_type(args.value_type);
     builder.finish()
@@ -50,6 +52,13 @@ impl<'a> Parameter<'a> {
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Table<'a>>>(Parameter::VT_VALUE, None)}
+  }
+  #[inline]
+  pub fn name(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(Parameter::VT_NAME, None)}
   }
   #[inline]
   #[allow(non_snake_case)]
@@ -128,20 +137,23 @@ impl ::flatbuffers::Verifiable for Parameter<'_> {
           _ => Ok(()),
         }
      })?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("name", Self::VT_NAME, false)?
      .finish();
     Ok(())
   }
 }
-pub struct ParameterArgs {
+pub struct ParameterArgs<'a> {
     pub value_type: ParameterType,
     pub value: Option<::flatbuffers::WIPOffset<::flatbuffers::UnionWIPOffset>>,
+    pub name: Option<::flatbuffers::WIPOffset<&'a str>>,
 }
-impl<'a> Default for ParameterArgs {
+impl<'a> Default for ParameterArgs<'a> {
   #[inline]
   fn default() -> Self {
     ParameterArgs {
       value_type: ParameterType::NONE,
       value: None,
+      name: None,
     }
   }
 }
@@ -158,6 +170,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ParameterBuilder<'a, 'b, A> {
   #[inline]
   pub fn add_value(&mut self, value: ::flatbuffers::WIPOffset<::flatbuffers::UnionWIPOffset>) {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(Parameter::VT_VALUE, value);
+  }
+  #[inline]
+  pub fn add_name(&mut self, name: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(Parameter::VT_NAME, name);
   }
   #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ParameterBuilder<'a, 'b, A> {
@@ -212,6 +228,7 @@ impl ::core::fmt::Debug for Parameter<'_> {
           ds.field("value", &x)
         },
       };
+      ds.field("name", &self.name());
       ds.finish()
   }
 }

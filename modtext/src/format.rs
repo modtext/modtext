@@ -128,6 +128,10 @@ impl Printer<'_> {
     fn sugar(&self, tag: &Tag, children: &[Node]) -> Option<String> {
         let language = self.language;
         let name = tag.processor.as_ref();
+        // Shorthand has nowhere to write a parameter given by name.
+        if !tag.named.is_empty() {
+            return None;
+        }
 
         if language.paragraph() == Some(name) && tag.params.is_empty() {
             let text = self.lines(children, false)?;
@@ -158,7 +162,7 @@ impl Printer<'_> {
                 let [Param::Str(marker)] = tag.params.as_slice() else {
                     return None;
                 };
-                if tag.processor != item || marker.is_empty() {
+                if tag.processor != item || marker.is_empty() || !tag.named.is_empty() {
                     return None;
                 }
                 let mut written = String::new();
@@ -262,6 +266,9 @@ impl Printer<'_> {
     /// Write a block as one of its processor's shorthands within text, if it can be.  Whether
     /// it can is settled before anything is written.
     fn shorthand(&self, rule: &TextRule, tag: &Tag, children: &[Node], after_ok: bool, out: &mut String) -> bool {
+        if !tag.named.is_empty() {
+            return false;
+        }
         let mut params = tag.params.iter();
         let mut written = Vec::new();
         for part in &rule.parts {

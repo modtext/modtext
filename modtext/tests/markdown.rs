@@ -229,15 +229,15 @@ fn said<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Vec<Said> {
                     "HtmlBlock" => Some("htmlblock".to_string()),
                     "List" => Some(format!("list {}", symbol(0))),
                     "Item" => {
-                        if tag.params.len() > 1 {
-                            task = Some(format!("task {}", symbol(1)));
+                        if let Some(state) = tag.named_str("task") {
+                            task = Some(format!("task {state}"));
                         }
                         let ordered = open.last().is_some_and(|(parent, _)| parent == "list ordered");
                         Some(if ordered { format!("item {}", string(0)) } else { "item".to_string() })
                     }
                     "Style" => Some(symbol(0)),
-                    "Link" => Some(format!("link {:?} {:?}", string(0), string(1))),
-                    "Image" => Some(format!("image {:?} {:?}", string(0), string(1))),
+                    "Link" => Some(format!("link {:?} {:?}", string(0), tag.named_str("title").unwrap_or(""))),
+                    "Image" => Some(format!("image {:?} {:?}", string(0), tag.named_str("title").unwrap_or(""))),
                     "Table" => Some("table".to_string()),
                     "Row" => Some(if tag.params.is_empty() { "row" } else { "row head" }.to_string()),
                     "Cell" => Some(format!("cell {}", if tag.params.is_empty() { "none".to_string() } else { symbol(0) })),
@@ -455,7 +455,7 @@ fn markdown_becomes_ordinary_text_however_it_was_spelled() {
     // Nothing in the result knows it was MarkDown, or how the MarkDown was written.
     let spelled_one_way = "Title\n=====\n\nSome _emphasis_ and __strength__ [here][r] <!-- note -->.\n\n* a\n* b\n\n1) x\n2) y\n\nText.\n\n    code\n\n[r]: /target 'T'\n";
     let spelled_another = "# Title\n\nSome *emphasis* and **strength** [here](/target \"T\") <!--note-->.\n\n* a\n* b\n\n1. x\n2. y\n\nText.\n\n```\ncode\n```\n";
-    let text = "# Title\n\nSome /emphasis/ and *strength* %Link[\"/target\", \"T\"]{here} %Comment{note}.\n\n*) a\n*) b\n\n1) x\n2) y\n\nText.\n\n```\ncode\n```\n";
+    let text = "# Title\n\nSome /emphasis/ and *strength* %Link[\"/target\", title=\"T\"]{here} %Comment{note}.\n\n*) a\n*) b\n\n1) x\n2) y\n\nText.\n\n```\ncode\n```\n";
     assert_eq!(markdown_to_text(spelled_one_way), text);
     assert_eq!(markdown_to_text(spelled_another), text);
     assert_eq!(text_to_markdown(text), spelled_another.replace("<!--note-->", "<!-- note -->"));
@@ -479,7 +479,7 @@ fn text_is_written_as_markdown() {
         "1\\. not a list, \\[not a link\\], \\<b>, a_b \\_ and wow\\![y](/x)\n\\# not a heading\n\n# C# ends in \\#\\#\n"
     );
     assert_eq!(
-        text_to_markdown("```\ncode with ``` in it\n```\n\n%Quote{said *she*}\n\n%Link[\"a b(c\"]{x} %Link[\"/a_(b)\", \"t \\\"q\\\"\"]{y}"),
+        text_to_markdown("```\ncode with ``` in it\n```\n\n%Quote{said *she*}\n\n%Link[\"a b(c\"]{x} %Link[\"/a_(b)\", title=\"t \\\"q\\\"\"]{y}"),
         "````\ncode with ``` in it\n````\n\n> said **she**\n\n[x](<a b(c>) [y](/a_(b) \"t \\\"q\\\"\")\n"
     );
 }
@@ -487,8 +487,8 @@ fn text_is_written_as_markdown() {
 #[test]
 fn tables_tasks_footnotes_images_and_html_are_written_as_markdown() {
     let src = "%Table{\n    %Row[head]{%Cell[left]{a}%Cell{b | c}}\n    %Row{%Cell[left]{1}%Cell{*2*}}\n}\n\n\
-               %List{\n    %Item[\"-\", done]{yes}\n    %Item[\"-\", todo]{no}\n}\n\n\
-               See%FootnoteRef[\"a\"]{} and %Image[\"i.png\", \"t\"]{a /cat/} %Html{<br>}.\n\n\
+               %List{\n    %Item[\"-\", task=done]{yes}\n    %Item[\"-\", task=todo]{no}\n}\n\n\
+               See%FootnoteRef[\"a\"]{} and %Image[\"i.png\", title=\"t\"]{a /cat/} %Html{<br>}.\n\n\
                %Footnote[\"a\"]{%Paragraph{First.}%Paragraph{Second.}}\n\n%HtmlBlock{<hr class=\"x\">\n}\n";
     let there = text_to_markdown(src);
     assert_eq!(

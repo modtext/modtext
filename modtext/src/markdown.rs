@@ -30,9 +30,10 @@ use std::ops::Range;
 /// defined, and reading and writing MarkDown go by roles alone.
 ///
 /// A role comes with the parameters MarkDown needs of it, after any the role was given with:
-/// a heading's level; a list's `ordered` if it is numbered; an item's marker and then `done`
-/// or `todo` if it is a task; a row's `head`; a cell's `left`, `center` or `right`; a link's
-/// or image's address and then its title; a footnote's name; a block of code's language.
+/// a heading's level; a list's `ordered` if it is numbered; an item's marker, and `task=done`
+/// or `task=todo` if it is a task; a row's `head`; a cell's `left`, `center` or `right`; a
+/// link's or image's address, and `title=` if it has one; a footnote's name; a block of code's
+/// language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     Document,
@@ -158,6 +159,16 @@ impl<'a> Translator<'a> {
     /// The processor which has a role, and the parameters which give it that role followed by
     /// those MarkDown supplies.  A role no processor has is read as a processor nothing knows,
     /// which the check pass then reports.
+    /// The same, with a parameter given by name.
+    fn named(&mut self, role: Role, params: Vec<Param<'a>>, named: Option<(&'static str, Param<'a>)>, span: Span) -> i32 {
+        let mut event = self.tag(role, params, span);
+        if let Event::Start(tag) = &mut event {
+            tag.named.extend(named.map(|(name, value)| (Cow::Borrowed(name), value)));
+        }
+        self.out.push(event);
+        1
+    }
+
     fn tag(&self, role: Role, params: Vec<Param<'a>>, span: Span) -> Event<'a> {
         match self.language.markdown_processor(role) {
             Some((name, given)) => {
@@ -264,18 +275,12 @@ impl<'a> Translator<'a> {
                         md::LinkType::Email => Cow::Owned(format!("mailto:{dest_url}")),
                         _ => cow(dest_url),
                     };
-                    let mut params = vec![Param::Str(address)];
-                    if !title.is_empty() {
-                        params.push(Param::Str(cow(title)));
-                    }
-                    self.start(Role::Link, params, span)
+                    let title = (!title.is_empty()).then(|| ("title", Param::Str(cow(title))));
+                    self.named(Role::Link, vec![Param::Str(address)], title, span)
                 }
                 md::Tag::Image { dest_url, title, .. } => {
-                    let mut params = vec![Param::Str(cow(dest_url))];
-                    if !title.is_empty() {
-                        params.push(Param::Str(cow(title)));
-                    }
-                    self.start(Role::Image, params, span)
+                    let title = (!title.is_empty()).then(|| ("title", Param::Str(cow(title))));
+                    self.named(Role::Image, vec![Param::Str(cow(dest_url))], title, span)
                 }
                 md::Tag::Table(alignments) => {
                     self.tables.push((alignments, 0));
@@ -345,8 +350,9 @@ impl<'a> Translator<'a> {
                     Event::Start(tag) if language.markdown_role(tag) == Some(Role::Item) => Some(tag),
                     _ => None,
                 });
-                if let Some(item) = item.filter(|item| item.params.len() == 1) {
-                    item.params.extend(symbol(if done { "done" } else { "todo" }));
+                if let Some(item) = item.filter(|item| item.named("task").is_none()) {
+                    let task = Param::Symbol(Cow::Borrowed(if done { "done" } else { "todo" }));
+                    item.named.push((Cow::Borrowed("task"), task));
                 }
                 0
             }
@@ -821,10 +827,10 @@ impl<W: io::Write> Writer<'_, W> {
                         }
                     }
                 }
-                let task = match tag.params.get(1) {
-                    Some(Param::Symbol(task)) if task == "done" => Some("[x] "),
-                    Some(Param::Symbol(_)) => Some("[ ] "),
-                    _ => None,
+                let task = match tag.named_str("task") {
+                    Some("done") => Some("[x] "),
+                    Some(_) => Some("[ ] "),
+                    None => None,
                 };
                 let width = bullet.len();
                 self.item = Some(PendingItem { first, bullet, task, shown });
@@ -870,12 +876,12 @@ impl<W: io::Write> Writer<'_, W> {
             Some(Role::Link) => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("[")?;
-                Open::Close(Cow::Owned(format!("]({})", link_target(address, strings.get(1).copied()))))
+                Open::Close(Cow::Owned(format!("]({})", link_target(address, tag.named_str("title")))))
             }
             Some(Role::Image) => {
                 let address = strings.first().copied().unwrap_or("");
                 self.raw("![")?;
-                Open::Close(Cow::Owned(format!("]({})", link_target(address, strings.get(1).copied()))))
+                Open::Close(Cow::Owned(format!("]({})", link_target(address, tag.named_str("title")))))
             }
             Some(Role::Break) => {
                 self.raw("\\\n")?;

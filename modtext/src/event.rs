@@ -36,7 +36,10 @@ pub enum Param<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tag<'a> {
     pub processor: Cow<'a, str>,
+    /// The parameters given in order.
     pub params: Vec<Param<'a>>,
+    /// The parameters given by name, which come after those.
+    pub named: Vec<(Cow<'a, str>, Param<'a>)>,
     /// Where the block was written, when it came from source.
     pub span: Option<Span>,
 }
@@ -53,8 +56,24 @@ impl<'a> Event<'a> {
         Event::Start(Tag {
             processor: processor.into(),
             params,
+            named: Vec::new(),
             span: Some(span),
         })
+    }
+}
+
+impl<'a> Tag<'a> {
+    /// The parameter given by a name, if one was.
+    pub fn named(&self, name: &str) -> Option<&Param<'a>> {
+        self.named.iter().find(|(given, _)| given == name).map(|(_, value)| value)
+    }
+
+    /// The string given by a name, if one was.
+    pub fn named_str(&self, name: &str) -> Option<&str> {
+        match self.named(name) {
+            Some(Param::Str(text) | Param::Symbol(text)) => Some(text),
+            _ => None,
+        }
     }
 }
 

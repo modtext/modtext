@@ -129,6 +129,9 @@ underscores.
 string (`"some text"`, in which a backslash makes the next character literal),
 an integer (`3`) or a decimal number (`1.5`).  A parameter list which cannot be
 read is an error.
+-) After the parameters given in order may come parameters given by name, each
+written as a name, an equals sign and a value: `%Link["/there", title="Where"]`.
+Which names a processor has is for the processor to say.
 -) A body runs to its matching closing brace.  Braces inside a body must balance
 or be escaped.
 -) A block which stands alone, with nothing after its opening brace on that

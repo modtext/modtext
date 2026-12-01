@@ -83,23 +83,35 @@ impl ParamKind {
 pub struct Signature {
     pub required: Vec<ParamKind>,
     pub optional: Vec<ParamKind>,
+    /// Parameters which may be given by name, in any order.
+    pub named: Vec<(&'static str, ParamKind)>,
 }
 
 impl Signature {
-    pub fn accepts(&self, params: &[Param]) -> bool {
+    pub fn accepts(&self, params: &[Param], named: &[(Cow<str>, Param)]) -> bool {
         let kinds = self.required.iter().chain(&self.optional);
+        let known = |(name, param): &(Cow<str>, Param)| {
+            let kind = self.named.iter().find(|(known, _)| known == name);
+            kind.is_some_and(|(_, kind)| kind.accepts(param))
+        };
+        let once = |(index, (name, _)): (usize, &(Cow<str>, Param))| {
+            !named[..index].iter().any(|(earlier, _)| earlier == name)
+        };
         params.len() >= self.required.len()
             && params.len() <= self.required.len() + self.optional.len()
             && kinds.zip(params).all(|(kind, param)| kind.accepts(param))
+            && named.iter().all(known)
+            && named.iter().enumerate().all(once)
     }
 
     pub fn describe(&self) -> String {
-        if self.required.is_empty() && self.optional.is_empty() {
+        if self.required.is_empty() && self.optional.is_empty() && self.named.is_empty() {
             return "no parameters".to_string();
         }
         let required = self.required.iter().map(ParamKind::describe);
         let optional = self.optional.iter().map(|k| format!("optionally {}", k.describe()));
-        required.chain(optional).collect::<Vec<_>>().join(", ")
+        let named = self.named.iter().map(|(name, k)| format!("optionally {name}= {}", k.describe()));
+        required.chain(optional).chain(named).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -291,6 +303,12 @@ impl Processor {
     /// Parameters a block may have after its required ones.
     pub fn optional_params(mut self, optional: impl Into<Vec<ParamKind>>) -> Self {
         self.signature.get_or_insert_with(Signature::default).optional = optional.into();
+        self
+    }
+
+    /// A parameter a block may be given by name, written `name=value` after the others.
+    pub fn named_param(mut self, name: &'static str, kind: ParamKind) -> Self {
+        self.signature.get_or_insert_with(Signature::default).named.push((name, kind));
         self
     }
 

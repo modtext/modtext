@@ -16,8 +16,12 @@ union ParameterType {
     int:IntegerParameter,
     float:FloatParameter,
 }
-// Parameters which may be passed to a processor
-table Parameter { value: ParameterType; }
+// A parameter passed to a processor.  One given by name has its name; the ones given in
+// order have none, and come first.
+table Parameter {
+    value: ParameterType;
+    name: string;
+}
 
 table DocumentSpan {
     value: string;

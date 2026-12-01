@@ -33,7 +33,7 @@ impl<'a, I> Checked<'a, I> {
             return self.diagnostics.report(tag.span, message);
         };
         if let Some(signature) = processor.signature() {
-            if !signature.accepts(&tag.params) {
+            if !signature.accepts(&tag.params, &tag.named) {
                 let message = format!("`%{name}` expects {}", signature.describe());
                 self.diagnostics.report(tag.span, message);
             }

@@ -69,14 +69,28 @@ impl DocBuilder {
         }
     }
 
+    /// Start a block with parameters given in order.
     pub fn start(&mut self, processor: &str, params: &[Param]) -> Result<(), StreamError> {
+        self.start_with(processor, params, &[])
+    }
+
+    /// Start a block with parameters given in order and then by name.
+    pub fn start_with(
+        &mut self,
+        processor: &str,
+        params: &[Param],
+        named: &[(Cow<str>, Param)],
+    ) -> Result<(), StreamError> {
         if self.root.is_some() {
             return Err(StreamError::OutsideRoot);
         }
         self.flush_text();
-        let b = &mut self.builder;
-        let mut written = Vec::with_capacity(params.len());
-        for param in params {
+        let mut written = Vec::with_capacity(params.len() + named.len());
+        let in_order = params.iter().map(|param| (None, param));
+        let by_name = named.iter().map(|(name, param)| (Some(name), param));
+        for (name, param) in in_order.chain(by_name) {
+            let name = name.map(|name| self.builder.create_string(name));
+            let b = &mut self.builder;
             let (value_type, value) = match param {
                 Param::Symbol(name) => {
                     let value = self.symbols.intern(name);
@@ -102,6 +116,7 @@ impl DocBuilder {
             let args = fb::ParameterArgs {
                 value_type,
                 value: Some(value),
+                name,
             };
             written.push(fb::Parameter::create(b, &args));
         }
@@ -147,7 +162,7 @@ impl DocBuilder {
 
     pub fn event(&mut self, event: &Event) -> Result<(), StreamError> {
         match event {
-            Event::Start(tag) => self.start(&tag.processor, &tag.params),
+            Event::Start(tag) => self.start_with(&tag.processor, &tag.params, &tag.named),
             Event::Text(text) => self.text(text),
             Event::End => self.end(),
         }
@@ -335,21 +350,29 @@ impl<'a> Events<'_, 'a> {
     fn enter(&mut self, block: fb::Block<'a>) -> Event<'a> {
         let doc = self.doc;
         let mut params = Vec::new();
+        let mut named = Vec::new();
         for param in block.parameters().iter().flatten() {
-            if let Some(p) = param.value_as_symbol() {
-                params.push(Param::Symbol(Cow::Borrowed(doc.symbols[p.value() as usize])));
+            let value = if let Some(p) = param.value_as_symbol() {
+                Param::Symbol(Cow::Borrowed(doc.symbols[p.value() as usize]))
             } else if let Some(p) = param.value_as_string() {
-                params.push(Param::Str(Cow::Borrowed(p.value().unwrap_or(""))));
+                Param::Str(Cow::Borrowed(p.value().unwrap_or("")))
             } else if let Some(p) = param.value_as_int() {
-                params.push(Param::Int(p.value()));
+                Param::Int(p.value())
             } else if let Some(p) = param.value_as_float() {
-                params.push(Param::Float(p.value()));
+                Param::Float(p.value())
+            } else {
+                continue;
+            };
+            match param.name() {
+                Some(name) => named.push((Cow::Borrowed(name), value)),
+                None => params.push(value),
             }
         }
         self.stack.push((block.body(), 0));
         Event::Start(Tag {
             processor: Cow::Borrowed(doc.processors[block.processor() as usize]),
             params,
+            named,
             span: None,
         })
     }

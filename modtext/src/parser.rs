@@ -307,7 +307,7 @@ impl<'a> Parser<'a> {
             && scope.depth + 1 < MAX_NESTING;
         if holds_blocks {
             let event = p.out.len();
-            p.out.push(Event::start(name, params, Span::new(line.start, p.pos)));
+            p.out.push(start(name, params, Span::new(line.start, p.pos)));
             self.pos = line.next;
             // What it holds is indented as far as its first line is.
             let mut inner = Scope {
@@ -554,6 +554,27 @@ struct Opener {
     event: usize,
 }
 
+/// A stretch of text known not to hold a literal.
+struct Absent {
+    literal: &'static str,
+    /// Whether the search was through raw text.
+    raw: bool,
+    from: usize,
+    to: usize,
+}
+
+/// The parameters of a block: those given in order, then those given by name.
+type Params<'a> = (Vec<Param<'a>>, Vec<(Cow<'a, str>, Param<'a>)>);
+
+/// The start of a block with its parameters.
+fn start<'a>(name: &'a str, (params, named): Params<'a>, span: Span) -> Event<'a> {
+    let mut event = Event::start(name, params, span);
+    if let Event::Start(tag) = &mut event {
+        tag.named = named;
+    }
+    event
+}
+
 /// Parses inline markup within `src[pos..limit]`, appending events to `out`.
 struct Inline<'a> {
     src: &'a str,
@@ -567,7 +588,7 @@ struct Inline<'a> {
     open: Vec<Opener>,
     /// Stretches of the text known not to hold a literal, so that none is searched twice.  The
     /// flag is whether the search was through raw text.
-    absent: Vec<((&'static str, bool), (usize, usize))>,
+    absent: Vec<Absent>,
     /// The offset of a block whose problem has already been reported.
     quiet: Option<usize>,
     /// Stretches of the text which are not part of it: the space each line begins with.
@@ -689,8 +710,8 @@ impl<'a> Inline<'a> {
     /// is left; otherwise it is on the same line and not straight after a backslash.
     fn find(&mut self, literal: &'static str, from: usize, raw: bool) -> Option<usize> {
         let src = self.src;
-        let known = self.absent.iter().find(|(key, _)| *key == (literal, raw));
-        if known.is_some_and(|(_, (start, end))| (*start..*end).contains(&from)) {
+        let known = self.absent.iter().find(|a| a.literal == literal && a.raw == raw);
+        if known.is_some_and(|a| (a.from..a.to).contains(&from)) {
             return None;
         }
         let bound = match raw {
@@ -715,8 +736,13 @@ impl<'a> Inline<'a> {
             }
         };
         if found.is_none() {
-            self.absent.retain(|(key, _)| *key != (literal, raw));
-            self.absent.push(((literal, raw), (from, bound)));
+            self.absent.retain(|a| !(a.literal == literal && a.raw == raw));
+            self.absent.push(Absent {
+                literal,
+                raw,
+                from,
+                to: bound,
+            });
         }
         found.map(|i| from + i)
     }
@@ -900,7 +926,7 @@ impl<'a> Inline<'a> {
 
     /// Read the name and parameters of a block starting at the `%`, leaving the position after
     /// them.  Returns `None`, having reported why if there is a reason, if this is not a block.
-    fn head(&mut self) -> Option<Vec<Param<'a>>> {
+    fn head(&mut self) -> Option<Params<'a>> {
         let src = self.src;
         let origin = self.pos;
         let start = origin + 1;
@@ -923,7 +949,7 @@ impl<'a> Inline<'a> {
         }
         self.pos = at;
         if !has_params {
-            return Some(Vec::new());
+            return Some((Vec::new(), Vec::new()));
         }
         self.pos += 1;
         let params = self.params();
@@ -945,7 +971,7 @@ impl<'a> Inline<'a> {
         let name_end = src[origin + 1..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
         let name = &src[origin + 1..origin + 1 + name_end.unwrap_or(0)];
         let event = self.out.len();
-        self.out.push(Event::start(name, params, Span::new(origin, self.pos)));
+        self.out.push(start(name, params, Span::new(origin, self.pos)));
         let children = self.out.len();
         if self.byte(self.pos) == Some(b'{') {
             self.pos += 1;
@@ -986,68 +1012,80 @@ impl<'a> Inline<'a> {
         }
     }
 
-    /// Parse a comma-separated parameter list, starting just after the `[`.
-    fn params(&mut self) -> Option<Vec<Param<'a>>> {
+    /// Read one value in a parameter list: a string, a number or a symbol.
+    fn value(&mut self) -> Option<Param<'a>> {
         let src = self.src;
+        if self.byte(self.pos)? == b'"' {
+            let start = self.pos + 1;
+            let mut at = start;
+            let mut escaped = false;
+            loop {
+                match self.byte(at)? {
+                    b'"' => break,
+                    b'\\' => {
+                        escaped = true;
+                        at += 1 + self.char_at(at + 1)?.len_utf8();
+                    }
+                    _ => at += 1,
+                }
+            }
+            let raw = &src[start..at];
+            self.pos = at + 1;
+            return Some(Param::Str(if escaped {
+                let mut value = String::with_capacity(raw.len());
+                let mut chars = raw.chars();
+                while let Some(c) = chars.next() {
+                    value.push(if c == '\\' { chars.next()? } else { c });
+                }
+                Cow::Owned(value)
+            } else {
+                Cow::Borrowed(raw)
+            }));
+        }
+        let start = self.pos;
+        while let Some(c) = self
+            .char_at(self.pos)
+            .filter(|&c| c.is_alphanumeric() || "_-+.".contains(c))
+        {
+            self.pos += c.len_utf8();
+        }
+        let word = &src[start..self.pos];
+        if let Ok(int) = word.parse::<i64>() {
+            Some(Param::Int(int))
+        } else if is_ident(word) {
+            Some(Param::Symbol(Cow::Borrowed(word)))
+        } else {
+            word.parse::<f64>().ok().map(Param::Float)
+        }
+    }
+
+    /// Parse a comma-separated parameter list, starting just after the `[`: values given in
+    /// order, then any given by name as `name=value`.
+    fn params(&mut self) -> Option<Params<'a>> {
         let mut params = Vec::new();
+        let mut named = Vec::new();
         self.skip_whitespace();
         if self.byte(self.pos) == Some(b']') {
             self.pos += 1;
-            return Some(params);
+            return Some((params, named));
         }
         loop {
             self.skip_whitespace();
-            if self.byte(self.pos)? == b'"' {
-                let start = self.pos + 1;
-                let mut at = start;
-                let mut escaped = false;
-                loop {
-                    match self.byte(at)? {
-                        b'"' => break,
-                        b'\\' => {
-                            escaped = true;
-                            at += 1 + self.char_at(at + 1)?.len_utf8();
-                        }
-                        _ => at += 1,
-                    }
+            match (self.value()?, self.byte(self.pos)) {
+                (Param::Symbol(name), Some(b'=')) => {
+                    self.pos += 1;
+                    named.push((name, self.value()?));
                 }
-                let raw = &src[start..at];
-                self.pos = at + 1;
-                params.push(Param::Str(if escaped {
-                    let mut value = String::with_capacity(raw.len());
-                    let mut chars = raw.chars();
-                    while let Some(c) = chars.next() {
-                        value.push(if c == '\\' { chars.next()? } else { c });
-                    }
-                    Cow::Owned(value)
-                } else {
-                    Cow::Borrowed(raw)
-                }));
-            } else {
-                let start = self.pos;
-                while let Some(c) = self
-                    .char_at(self.pos)
-                    .filter(|&c| c.is_alphanumeric() || "_-+.".contains(c))
-                {
-                    self.pos += c.len_utf8();
-                }
-                let word = &src[start..self.pos];
-                if let Ok(int) = word.parse::<i64>() {
-                    params.push(Param::Int(int));
-                } else if is_ident(word) {
-                    params.push(Param::Symbol(Cow::Borrowed(word)));
-                } else if let Ok(float) = word.parse::<f64>() {
-                    params.push(Param::Float(float));
-                } else {
-                    return None;
-                }
+                // Once a parameter has been named, the rest must be.
+                (value, _) if named.is_empty() => params.push(value),
+                _ => return None,
             }
             self.skip_whitespace();
             match self.byte(self.pos)? {
                 b',' => self.pos += 1,
                 b']' => {
                     self.pos += 1;
-                    return Some(params);
+                    return Some((params, named));
                 }
                 _ => return None,
             }

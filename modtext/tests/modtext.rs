@@ -488,7 +488,7 @@ fn the_project_documents_are_valid_and_round_trip() {
 #[test]
 fn a_document_may_hold_any_address_but_html_only_follows_harmless_ones() {
     // Holding an address is not a problem with a document.
-    let src = "%Link[\"javascript:alert(1)\"]{a} %Link[\"crate::module::Type\", \"t\"]{b} %Image[\"data:text/html,x\"]{c}";
+    let src = "%Link[\"javascript:alert(1)\"]{a} %Link[\"crate::module::Type\", title=\"t\"]{b} %Image[\"data:text/html,x\"]{c}";
     assert_eq!(check(src), [] as [&str; 0]);
     // Writing it into a page as something to follow or load is.
     assert_eq!(
@@ -508,7 +508,7 @@ fn a_document_may_hold_any_address_but_html_only_follows_harmless_ones() {
     );
     // An image may be loaded from the page's own data, but only if it is an image.
     assert_eq!(
-        fragment("%Image[\"data:image/png;base64,AAAA\", \"t\"]{a *b*} %Image[\"mailto:a@b.c\"]{c}"),
+        fragment("%Image[\"data:image/png;base64,AAAA\", title=\"t\"]{a *b*} %Image[\"mailto:a@b.c\"]{c}"),
         "<p><img src=\"data:image/png;base64,AAAA\" title=\"t\" alt=\"a b\"> \
          <span class=\"unfollowed\" title=\"mailto:a@b.c\">c</span></p>\n"
     );
@@ -821,7 +821,7 @@ fn footnotes_are_numbered_in_the_order_they_are_met() {
          <aside class=\"footnote\" id=\"fn-unused\"><sup>3</sup>\n<p>nobody asked</p>\n</aside>\n"
     );
     // The numbers are part of the document from then on, and numbering it again changes nothing.
-    assert!(long(src).starts_with("%Paragraph{One%FootnoteRef[\"zebra\", 1]{}, two%FootnoteRef[\"apple\", 2]{}"));
+    assert!(long(src).starts_with("%Paragraph{One%FootnoteRef[\"zebra\", number=1]{}, two%FootnoteRef[\"apple\", number=2]{}"));
     assert_round_trips(src);
 }
 
@@ -861,4 +861,24 @@ fn a_pass_sees_the_whole_document_and_keeps_what_it_needs() {
     assert_eq!(render("one\n\ntwo\n\n-) not one"), "<p>one</p>\n<p>two</p>\n<ul>\n<li>not one</li>\n</ul>\n<p>2 paragraphs</p>\n");
     // Each document starts the count again.
     assert_eq!(render("only"), "<p>only</p>\n<p>1 paragraphs</p>\n");
+}
+
+#[test]
+fn parameters_can_be_given_by_name() {
+    assert_eq!(
+        fragment("%Link[\"/a\", title=\"A \\\"title\\\"\"]{x} and %Image[\"p.png\",title=\"T\"]{y}"),
+        "<p><a href=\"/a\" title=\"A &quot;title&quot;\">x</a> and <img src=\"p.png\" title=\"T\" alt=\"y\"></p>\n"
+    );
+    // They are part of the document, wherever it goes.
+    let src = "%Link[\"/a\", title=\"T\"]{x}\n\n%List{\n    %Item[\"-\", task=done]{y}\n}";
+    assert_eq!(long(src), "%Paragraph{%Link[\"/a\", title=\"T\"]{x}}\n\n%List[unordered]{\n    %Item[\"-\", task=done]{y}\n}\n");
+    assert_round_trips(src);
+    // A name the processor does not have, one given twice, or a value in order after a name.
+    assert_eq!(check("%Link[\"/a\", colour=\"red\"]{x}").len(), 1);
+    assert_eq!(check("%Link[\"/a\", title=\"a\", title=\"b\"]{x}").len(), 1);
+    assert_eq!(check("%Link[title=\"a\", \"/a\"]{x}"), ["1:1: the parameters of `%Link` cannot be read"]);
+    assert_eq!(
+        check("%Item[\"-\", task=later]{x}")[0],
+        "1:1: `%Item` expects a string, optionally task= one of done|todo"
+    );
 }

@@ -105,29 +105,42 @@ pub fn to_string<'a>(
 }
 
 pub(crate) fn write_tag(tag: &Tag, out: &mut String) {
+    fn value(param: &Param, out: &mut String) {
+        match param {
+            Param::Symbol(s) => out.push_str(s),
+            Param::Str(s) => {
+                out.push('"');
+                for c in s.chars() {
+                    if matches!(c, '\\' | '"') {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
+                out.push('"');
+            }
+            Param::Int(i) => out.push_str(&i.to_string()),
+            Param::Float(f) => out.push_str(&format!("{f:?}")),
+        }
+    }
     out.push('%');
     out.push_str(&tag.processor);
-    if !tag.params.is_empty() {
+    if !tag.params.is_empty() || !tag.named.is_empty() {
         out.push('[');
-        for (i, param) in tag.params.iter().enumerate() {
-            if i > 0 {
+        let mut first = true;
+        let mut separate = |out: &mut String| {
+            if !std::mem::replace(&mut first, false) {
                 out.push_str(", ");
             }
-            match param {
-                Param::Symbol(s) => out.push_str(s),
-                Param::Str(s) => {
-                    out.push('"');
-                    for c in s.chars() {
-                        if matches!(c, '\\' | '"') {
-                            out.push('\\');
-                        }
-                        out.push(c);
-                    }
-                    out.push('"');
-                }
-                Param::Int(i) => out.push_str(&i.to_string()),
-                Param::Float(f) => out.push_str(&format!("{f:?}")),
-            }
+        };
+        for param in &tag.params {
+            separate(out);
+            value(param, out);
+        }
+        for (name, param) in &tag.named {
+            separate(out);
+            out.push_str(name);
+            out.push('=');
+            value(param, out);
         }
         out.push(']');
     }
