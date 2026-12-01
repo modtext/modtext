@@ -4,7 +4,7 @@
 " URL:         https://github.com/modtext/modtext
 " License:     MIT OR Apache-2.0
 "
-" Follows the "Syntax reference" in README.mt.  To have literal blocks which name a language
+" Follows the "Syntax reference" in REFERENCE.mt.  To have literal blocks which name a language
 " highlighted as that language, list the languages before the file is loaded:
 "
 "     let g:modtext_fenced_languages = ['rust', 'sh', 'viml=vim']

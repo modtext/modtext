@@ -2,7 +2,7 @@
  * @file A tree-sitter grammar for %Text (ModText), for highlighting.
  * @license MIT OR Apache-2.0
  *
- * It follows the "Syntax reference" in the project's README.mt, as far as a grammar which reads
+ * It follows the "Syntax reference" in the project's REFERENCE.mt, as far as a grammar which reads
  * a line at a time can: a style or a literal which runs over a line ending is not seen as one.
  * What depends on more than the grammar can say (where a line begins, how long a fence is,
  * whether a style symbol opens or closes) is decided by src/scanner.c.

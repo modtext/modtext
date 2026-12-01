@@ -569,7 +569,7 @@ fn round_trips() {
 #[test]
 fn the_project_documents_are_valid_and_round_trip() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    for name in ["README.mt", "DESIGN.mt"] {
+    for name in ["README.mt", "REFERENCE.mt", "DESIGN.mt"] {
         let src = std::fs::read_to_string(format!("{root}/{name}")).unwrap();
         assert!(fragment(&src).starts_with("<h1>"), "{name}");
         assert_round_trips(&src);

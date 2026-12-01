@@ -7,7 +7,7 @@ documents.
 
 - `syntax/modtext.vim` highlights headings, comments, list markers, styles,
   literals and literal blocks, and blocks written `%Name[parameters]{body}`,
-  following the syntax reference in the project's README.
+  following the syntax reference in the project's `REFERENCE.mt`.
 - `ftdetect/modtext.vim` gives `*.mt` files the `modtext` filetype.
 - `ftplugin/modtext.vim` sets the comment string, list formatting and
   indentation.

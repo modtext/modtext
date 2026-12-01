@@ -1,7 +1,7 @@
 // What the grammar cannot say for itself: where a line begins, how long a fence is, and whether
 // a style symbol opens or closes a style.
 //
-// The rules are those of the "Syntax reference" in the project's README.mt.  A style symbol
+// The rules are those of the "Syntax reference" in the project's REFERENCE.mt.  A style symbol
 // opens after the start of the text, whitespace or punctuation and before something other than
 // whitespace; it closes after something other than whitespace and before the end of the text,
 // whitespace or punctuation.  To know what came before a symbol, this scanner reads words and

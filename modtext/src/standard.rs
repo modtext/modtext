@@ -1,4 +1,4 @@
-//! The standard modules: the markup language described in README.mt.
+//! The standard modules: the markup language described in README.mt and REFERENCE.mt.
 
 use crate::event::{Event, Param, Tag};
 use crate::html::{escape, Context, Handling};

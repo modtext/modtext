@@ -1,6 +1,6 @@
 //! A pulldown parser: an iterator of events over %Text source.
 //!
-//! The rules it implements are the "Syntax reference" in README.mt.  It works one top-level
+//! The rules it implements are the "Syntax reference" in REFERENCE.mt.  It works one top-level
 //! block (paragraph, heading, list, ...) at a time, and every piece of text it emits is a slice
 //! of the source.
 //!
