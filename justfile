@@ -50,7 +50,7 @@ release-plan *args:
     ./scripts/release.sh --plan "$@"
 
 
-# Ask the registry what is published, and record it.
+# Ask the registry what is published.
 release-status *args:
     ./scripts/release.sh --status "$@"
 

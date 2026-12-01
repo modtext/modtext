@@ -177,9 +177,10 @@ def release_status(packages, lookup):
             "source": "https://index.crates.io", "packages": versions}
 
 
-def write_release_status(packages):
+def print_release_status(packages):
+    # Nothing is written down: a record kept in the checkout would have to be committed after
+    # every release, and the registry can always be asked again.
     status = release_status(packages, registry_versions)
-    (ROOT / "scripts/release-status.json").write_text(json.dumps(status, indent=2) + "\n")
     for name, entry in status["packages"].items():
         print(f"{name} {entry['version']}: {entry['status']}", flush=True)
 
@@ -192,7 +193,7 @@ def main(argv=None):
     # No abbreviations: the flag which publishes has to be typed out.
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--status", action="store_true", help="verify registry status and record it in scripts/release-status.json; no publishing")
+    modes.add_argument("--status", action="store_true", help="ask the registry what is published and print it; no publishing")
     modes.add_argument("--plan", action="store_true", help="print local plan without network or mutation")
     modes.add_argument("--dry-run", action="store_true",
                        help="verify registry and actual archives; no publishing or tags (the default)")
@@ -214,7 +215,7 @@ def main(argv=None):
     if args.plan:
         return
     if args.status:
-        write_release_status(packages)
+        print_release_status(packages)
         return
     dry_run = not args.publish
     if not dry_run:
@@ -261,7 +262,7 @@ def main(argv=None):
         if not tag_exists:
             run("git", "tag", "-a", tag, "-m", f"{package['name']} v{package['version']}")
         print(f"Published and verified {tag}; push this tag after reviewing the release.", flush=True)
-    write_release_status(packages)
+    print_release_status(packages)
 
 
 if __name__ == "__main__":

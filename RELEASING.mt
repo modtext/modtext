@@ -15,7 +15,8 @@ can be run without `just`.
 
 #) Set the version in `Cargo.toml`, in both places it appears: the workspace's
 own, and the one `modtext` asks of `modtext-schema`.
-#) Say what changed in `CHANGELOG.mt`.
+#) Say what changed in `CHANGELOG.mt`, under the version being released, as it
+will read once the release is out.
 #) Run `just readmes` if any README changed.
 #) Commit, so that the working tree is clean and on `main`.
 
@@ -63,7 +64,8 @@ Cargo is configured with.  It runs the checks again, then for each crate in
 order: publishes it, waits until the registry shows that exact version, and
 makes a tag named for the crate and version, such as `modtext/v0.1.0`.
 
-It does not push.  Look over what was published, then push the tags:
+It does not push, and it leaves nothing to commit.  Look over what was
+published, then push the tags:
 
 ```sh
 git push origin --tags
@@ -85,9 +87,8 @@ checkout has.
 just release-status
 ```
 
-This asks the registry what is published and records the answer in
-`scripts/release-status.json`.  A tag is not evidence that a crate was
-published; the registry is.
+This asks the registry what is published and prints the answer.  A tag is not
+evidence that a crate was published; the registry is.
 
 Then, somewhere outside the checkout, install the published command and use it:
 

@@ -126,7 +126,7 @@ class PublishingTests(unittest.TestCase):
                 patch.object(release, "registry_versions", lambda name: {}), \
                 patch.object(release, "publish_with_retry", lambda name, head: published.append(name)), \
                 patch.object(release, "wait_for_version", lambda *a: None), \
-                patch.object(release, "write_release_status", lambda packages: None), \
+                patch.object(release, "print_release_status", lambda packages: None), \
                 patch.object(release.subprocess, "run",
                              lambda *a, **k: release.subprocess.CompletedProcess(a, 1, "", "")), \
                 patch("builtins.print"):

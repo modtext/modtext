@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-Not yet published.  The first version.
+The first version.
 
 -) The %Text language: styles, headings, lists, comments, literals, blocks with
 parameters given in order or by name, and blocks which hold blocks.
