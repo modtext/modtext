@@ -6,9 +6,61 @@ provides a separate forum than the README, which is intended for any casual
 %Text user.
 
 %Text centers around a pulldown parser.  This parser consumes text and outputs a
-structured representation.  This core _has no awareness of formatting_
-generally.  If we use an analogy to a classical compiler: %Text can be broken
-into three "phases" of processing: lexing, parsing, and "compiling"
-(/formatting).  These phases may be used indepedently or in concert and are what
-provide the modular/extensible power behind the %Text modular text modification
-system.
+stream of events.  This core _has no awareness of formatting_ generally: what a
+symbol stands for, and what a block means, come from the modules a document is
+written in.
+
+## Events
+
+Every phase speaks one protocol.  A document is a stream of three kinds of
+event: the start of a block (a processor name, its parameters, and where in the
+source it was written), a run of text, and the end of a block.  The stream forms
+exactly one root block.
+
+Events borrow their text from whatever produced them, so a document can pass
+from source to output without its text being copied and without a tree ever
+being built.
+
+## Phases
+
+#) The *parser* turns source into events, one top-level block at a time.  It
+never fails: a problem is reported and the stream stays well formed.
+#) The *rewrite* pass hands each block of a processor which asks for it to that
+processor, whole, and replaces the block with what comes back.  This is how
+lists number their items.  Only those blocks are ever held in memory.
+#) The *check* pass reports processors which are unknown, given the wrong
+parameters, or in the wrong place.
+#) A *sink* consumes the events: the HTML renderer, the long-form printer, or
+the builder for the stored form.
+
+A stored document is read back as the same stream of events, so it goes through
+the same passes and into the same sinks as source does.  The phases may be used
+independently or in concert, and are what provide the modular/extensible power
+behind the %Text modular text modification system.
+
+## Modules
+
+A processor is defined in exactly one place, by a value which says where its
+blocks may appear, how their bodies are read, which parameters they take, which
+shorthand stands for them, how they are rewritten and how they are rendered.  A
+module is a named group of processors, and a language is a set of modules.
+
+The parser takes its table of shorthand from the language, the check pass takes
+its rules from the language, and the renderer takes its output from the
+language.  They cannot disagree about a processor, and a set of modules which
+disagree with each other (two claiming the same symbol, say) is refused before
+any document is read.
+
+## The stored form
+
+There is one definition of a document's structure: the flatbuffer schema in
+`schema/flatbuffers/storage.fbs`.  The builder writes it from events, interning
+processor names and symbols into the document's tables, and the reader walks it
+in place.  What is stored is the document after the rewrite pass.
+
+## Problems
+
+Problems are collected, not thrown, so that one pass finds all of them.  Each
+carries the place in the source it refers to.  It is for whoever runs a pipeline
+to decide what a problem means: the command line tool checks a document in full
+before writing anything, and writes nothing for a document which has any.
