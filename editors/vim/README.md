@@ -10,32 +10,37 @@ Syntax highlighting, filetype detection and editing settings for %Text (`.mt`) d
 
 ## Installing
 
-With a plugin manager, point it at this directory of the repository. With
-[vim-plug](https://github.com/junegunn/vim-plug):
-
-```vim
-Plug 'modtext/modtext', { 'rtp': 'editors/vim' }
-```
+The repository is itself a plugin: `plugin/modtext.vim` at its root puts this directory on the
+runtime path and recognises `*.mt` files. So a plugin manager needs only the repository's name.
 
 With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{
-  "modtext/modtext",
-  config = function(plugin)
-    vim.opt.rtp:append(plugin.dir .. "/editors/vim")
-  end,
-}
+{ "modtext/modtext", lazy = false }
 ```
 
-Or, from a checkout, add the directory to your runtime path:
+It has to load at startup, which is what `lazy = false` says, or a `.mt` file opened first
+would not be recognised. There is very little to load.
+
+With [vim-plug](https://github.com/junegunn/vim-plug):
 
 ```vim
-set runtimepath+=/path/to/modtext/editors/vim
+Plug 'modtext/modtext'
 ```
 
-Or copy the three files into the matching directories under `~/.vim` (Vim) or
-`~/.config/nvim` (Neovim).
+As a package, with no plugin manager:
+
+```sh
+git clone https://github.com/modtext/modtext ~/.vim/pack/modtext/start/modtext                      # Vim
+git clone https://github.com/modtext/modtext ~/.local/share/nvim/site/pack/modtext/start/modtext    # Neovim
+```
+
+From a checkout you are working in, add either the repository or this directory to the runtime
+path:
+
+```vim
+set runtimepath+=/path/to/modtext
+```
 
 ## Highlighting code in literal blocks
 
