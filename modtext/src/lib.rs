@@ -31,7 +31,7 @@ pub mod rewrite;
 pub mod standard;
 
 pub use diagnostics::{Diagnostic, Diagnostics};
-pub use event::{Event, Param, Span, StreamError, Tag};
+pub use event::{Event, Param, Span, StreamError, Tag, WriteError};
 pub use ir::{Doc, DocBuilder};
 pub use module::{Language, Module, Processor};
 pub use parser::Parser;

@@ -83,8 +83,10 @@ how you want to work.
 
 Text between a pair of backticks is literal: nothing inside it is markup.  A
 line of three backticks opens a literal block, which runs to the next such line.
-Either form may name a processor to hand the text to.  The text of a literal
-block is its lines, each with its line ending.
+Either form may name a processor to hand the text to.  If that processor takes
+literals, the text becomes its body, exactly as written; `escape` is one which
+does.  Any other name is only a name, as a language is on a listing of code.
+The text of a literal block is its lines, each with its line ending.
 
 `Monospace literal default processor`
 

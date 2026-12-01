@@ -8,7 +8,8 @@
 
 use crate::diagnostics::Diagnostics;
 use crate::event::{normalized, Balance, Event, Param, Span, Tag};
-use crate::longform::{self, Error};
+use crate::event::WriteError;
+use crate::longform;
 use crate::module::{literal_after, Body, Language, Level, LineRule, Part, TextRule};
 use crate::parser;
 use std::borrow::Cow;
@@ -397,7 +398,7 @@ pub fn write<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
     language: &Language,
     out: &mut W,
-) -> Result<(), Error> {
+) -> Result<(), WriteError> {
     let printer = Printer { language };
     let mut balance = Balance::default();
     // The blocks open below the root, each with the children gathered so far.
@@ -452,7 +453,7 @@ pub fn to_string<'a>(
     let mut out = Vec::new();
     match write(events, language, &mut out) {
         Ok(()) => Ok(String::from_utf8(out).expect("%Text is UTF-8")),
-        Err(Error::Stream(e)) => Err(e),
-        Err(Error::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
+        Err(WriteError::Stream(e)) => Err(e),
+        Err(WriteError::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
     }
 }

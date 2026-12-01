@@ -53,3 +53,10 @@ table Document {
     // The contents of the document being processed
     root: Block;
 }
+
+root_type Document;
+
+// The first bytes of every stored document, after its root offset.  The digit is the
+// version of this schema: it changes when a document written by an older version could no
+// longer be read.
+file_identifier "MTX1";

@@ -1,4 +1,5 @@
-// Exploratory: hand-building a document flatbuffer.  Run with `cargo run --example flatbuffer_hello`.
+// Exploratory: hand-building a document flatbuffer.  The builder the library uses is
+// `modtext::DocBuilder`; the sketch here came before it.  Run with `cargo run --example flatbuffer_hello`.
 #![allow(dead_code)]
 
 use schema::mod_text::{
@@ -40,11 +41,11 @@ fn string<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: flatbuffers::Allocator +
     builder.create_string(value)
 }
 
-struct DocBuilder<'bldr> {
+struct BuilderSketch<'bldr> {
     inner: flatbuffers::FlatBufferBuilder<'bldr>,
 }
 
-impl<'bldr> DocBuilder<'bldr> {
+impl<'bldr> BuilderSketch<'bldr> {
     fn processor<'args: 'mut_bldr, 'mut_bldr>(
         &'mut_bldr mut self,
         name: &str,
@@ -70,7 +71,7 @@ impl<'bldr> DocBuilder<'bldr> {
         self.inner.create_vector(items)
     }
 
-    fn string<'args: 'mut_bldr, 'mut_bldr>(&'mut_bldr mut self, string: &str) -> flatbuffers::WIPOffset<&str> {
+    fn string<'args: 'mut_bldr, 'mut_bldr>(&'mut_bldr mut self, string: &str) -> flatbuffers::WIPOffset<&'mut_bldr str> {
         self.inner.create_string(string)
     }
 }

@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::io;
 
 /// A range of bytes in the source a block was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,7 @@ impl<'a> Event<'a> {
 
 /// Events with everything which does not affect meaning removed: where blocks were written,
 /// and how runs of text happen to be divided.
-pub fn normalized<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Vec<Event<'a>> {
+pub(crate) fn normalized<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Vec<Event<'a>> {
     let mut out: Vec<Event<'a>> = Vec::new();
     for event in events {
         match event {
@@ -101,20 +102,51 @@ impl fmt::Display for StreamError {
 
 impl std::error::Error for StreamError {}
 
+/// What can go wrong in a sink which writes a stream of events out.
+#[derive(Debug)]
+pub enum WriteError {
+    /// The events were not one well-formed document.
+    Stream(StreamError),
+    Io(io::Error),
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::Stream(e) => e.fmt(f),
+            WriteError::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+impl From<StreamError> for WriteError {
+    fn from(e: StreamError) -> Self {
+        WriteError::Stream(e)
+    }
+}
+
+impl From<io::Error> for WriteError {
+    fn from(e: io::Error) -> Self {
+        WriteError::Io(e)
+    }
+}
+
 /// Tracks whether a stream of events is well formed.  Every sink uses this, so they all agree
 /// on what a malformed stream is.
 #[derive(Default)]
-pub struct Balance {
+pub(crate) struct Balance {
     depth: usize,
     closed: bool,
 }
 
 impl Balance {
-    pub fn depth(&self) -> usize {
+    pub(crate) fn depth(&self) -> usize {
         self.depth
     }
 
-    pub fn start(&mut self) -> Result<(), StreamError> {
+    pub(crate) fn start(&mut self) -> Result<(), StreamError> {
         if self.closed {
             return Err(StreamError::OutsideRoot);
         }
@@ -122,14 +154,14 @@ impl Balance {
         Ok(())
     }
 
-    pub fn text(&self) -> Result<(), StreamError> {
+    pub(crate) fn text(&self) -> Result<(), StreamError> {
         if self.depth == 0 {
             return Err(StreamError::OutsideRoot);
         }
         Ok(())
     }
 
-    pub fn end(&mut self) -> Result<(), StreamError> {
+    pub(crate) fn end(&mut self) -> Result<(), StreamError> {
         if self.depth == 0 {
             return Err(StreamError::UnmatchedEnd);
         }
@@ -138,7 +170,7 @@ impl Balance {
         Ok(())
     }
 
-    pub fn finish(&self) -> Result<(), StreamError> {
+    pub(crate) fn finish(&self) -> Result<(), StreamError> {
         if self.closed {
             Ok(())
         } else {

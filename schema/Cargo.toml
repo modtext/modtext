@@ -5,6 +5,3 @@ edition = "2021"
 
 [dependencies]
 flatbuffers = { workspace = true }
-
-[build-dependencies]
-flatbuffers-build = "=0.2.4" # +flatc-25.12.19

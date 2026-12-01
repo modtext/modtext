@@ -80,16 +80,42 @@ impl Handling {
     }
 }
 
-/// Where a block sits in the document.
+/// Choices about the HTML which is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Whether HTML held in the document is written as HTML.  Anyone who can write the
+    /// document can then write anything into the page, scripts included, so turn this off for
+    /// documents from people who should not be able to.  The HTML is then shown as text.
+    pub raw_html: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { raw_html: true }
+    }
+}
+
+/// Where a block sits in the document, and how it is being rendered.
 pub struct Context<'c> {
     /// The enclosing block, if any.
     pub parent: Option<&'c Tag<'c>>,
+    pub options: Options,
 }
 
 /// Render a stream of events to `out` as an HTML fragment.
 pub fn render<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
     language: &Language,
+    out: &mut W,
+) -> Result<(), RenderError> {
+    render_with(events, language, Options::default(), out)
+}
+
+/// Render a stream of events to `out` as an HTML fragment, with choices about how.
+pub fn render_with<'a, W: io::Write>(
+    events: impl IntoIterator<Item = Event<'a>>,
+    language: &Language,
+    options: Options,
     out: &mut W,
 ) -> Result<(), RenderError> {
     // Each open block and what to write when it closes.
@@ -126,6 +152,7 @@ pub fn render<'a, W: io::Write>(
                 };
                 let context = Context {
                     parent: open.last().map(|(parent, _)| parent),
+                    options,
                 };
                 match html(&tag, &context) {
                     Ok(Handling::Wrap { open: opening, close }) => {
@@ -194,6 +221,7 @@ pub fn to_string<'a>(
 pub fn render_page<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
     language: &Language,
+    options: Options,
     title: &str,
     out: &mut W,
 ) -> Result<(), RenderError> {
@@ -218,7 +246,7 @@ pub fn render_page<'a, W: io::Write>(
 "#,
         escape(title)
     )?;
-    render(events, language, out)?;
+    render_with(events, language, options, out)?;
     out.write_all(b"</body>\n</html>\n")?;
     Ok(())
 }

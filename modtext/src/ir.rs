@@ -9,6 +9,7 @@ use flatbuffers::{FlatBufferBuilder, ForwardsUOffset, Vector, VerifierOptions, W
 use schema::mod_text as fb;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 
 /// Assigns each distinct name the next index, in order of first use.
 #[derive(Default)]
@@ -194,7 +195,7 @@ impl DocBuilder {
             root: Some(root),
         };
         let document = fb::Document::create(b, &args);
-        b.finish(document, None);
+        fb::finish_document_buffer(b, document);
         Ok(b.finished_data().to_vec())
     }
 }
@@ -208,6 +209,44 @@ pub fn build<'a>(events: impl IntoIterator<Item = Event<'a>>) -> Result<Vec<u8>,
     builder.finish()
 }
 
+/// Whether some bytes say they are a stored document.
+pub fn is_document(bytes: &[u8]) -> bool {
+    bytes.len() >= 8 && fb::document_buffer_has_identifier(bytes)
+}
+
+/// Why some bytes could not be read as a stored document.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadError {
+    /// They do not begin as a stored document does.  One written by a different version of
+    /// the format begins differently.
+    NotADocument,
+    /// They are not laid out as the format requires.
+    Malformed(String),
+    /// The document has no root block.
+    NoRoot,
+    /// A block names a processor the document does not list.
+    UnknownProcessor(u32),
+    /// A parameter names a symbol the document does not list.
+    UnknownSymbol(u32),
+    /// A parameter or a piece of a block's body holds nothing.
+    Empty,
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReadError::NotADocument => f.write_str("not a stored document, or one from another version"),
+            ReadError::Malformed(why) => write!(f, "not laid out as a stored document: {why}"),
+            ReadError::NoRoot => f.write_str("the document has no root block"),
+            ReadError::UnknownProcessor(index) => write!(f, "processor {index} is not in the document's list"),
+            ReadError::UnknownSymbol(index) => write!(f, "symbol {index} is not in the document's list"),
+            ReadError::Empty => f.write_str("a parameter or part of a body holds nothing"),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
 type Fragments<'a> = Vector<'a, ForwardsUOffset<fb::Fragment<'a>>>;
 
 /// A verified document, read in place from its bytes.
@@ -220,7 +259,10 @@ pub struct Doc<'a> {
 impl<'a> Doc<'a> {
     /// Verify `bytes` as a document.  Everything `events` relies on is checked here, so reading
     /// the events afterwards cannot fail.
-    pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, ReadError> {
+        if !is_document(bytes) {
+            return Err(ReadError::NotADocument);
+        }
         // The defaults (64 levels, a million tables) are too small for real documents.
         let options = VerifierOptions {
             max_depth: 1024,
@@ -229,7 +271,7 @@ impl<'a> Doc<'a> {
             ..Default::default()
         };
         let document = flatbuffers::root_with_opts::<fb::Document>(&options, bytes)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ReadError::Malformed(e.to_string()))?;
         let processors: Vec<&str> = document
             .processors()
             .map(|v| v.iter().map(|p| p.name().unwrap_or("")).collect())
@@ -238,7 +280,7 @@ impl<'a> Doc<'a> {
             .symbols()
             .map(|v| v.iter().collect())
             .unwrap_or_default();
-        let root = document.root().ok_or("document has no root block")?;
+        let root = document.root().ok_or(ReadError::NoRoot)?;
         let doc = Doc {
             root,
             processors,
@@ -248,17 +290,17 @@ impl<'a> Doc<'a> {
         Ok(doc)
     }
 
-    fn check(&self, block: fb::Block<'a>) -> Result<(), String> {
+    fn check(&self, block: fb::Block<'a>) -> Result<(), ReadError> {
         if block.processor() as usize >= self.processors.len() {
-            return Err(format!("processor index {} is out of range", block.processor()));
+            return Err(ReadError::UnknownProcessor(block.processor()));
         }
         for param in block.parameters().iter().flatten() {
             match param.value_as_symbol() {
                 Some(symbol) if symbol.value() as usize >= self.symbols.len() => {
-                    return Err(format!("symbol index {} is out of range", symbol.value()));
+                    return Err(ReadError::UnknownSymbol(symbol.value()));
                 }
                 Some(_) => {}
-                None if param.value().is_none() => return Err("parameter has no value".into()),
+                None if param.value().is_none() => return Err(ReadError::Empty),
                 None => {}
             }
         }
@@ -266,7 +308,7 @@ impl<'a> Doc<'a> {
             if let Some(child) = fragment.value_as_block() {
                 self.check(child)?;
             } else if fragment.value_as_document_span().is_none() {
-                return Err("fragment has no value".into());
+                return Err(ReadError::Empty);
             }
         }
         Ok(())

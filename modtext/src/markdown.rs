@@ -17,7 +17,7 @@
 //! name is returned so that the caller can say so.
 
 use crate::event::{Balance, Event, Param, Span, StreamError, Tag};
-use crate::longform::Error;
+use crate::event::WriteError;
 use pulldown_cmark as md;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -1009,7 +1009,7 @@ fn link_target(address: &str, title: Option<&str>) -> String {
 pub fn write<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
     out: &mut W,
-) -> Result<Vec<String>, Error> {
+) -> Result<Vec<String>, WriteError> {
     let mut balance = Balance::default();
     let mut writer = Writer {
         out,
@@ -1048,7 +1048,7 @@ pub fn to_string<'a>(
     let mut out = Vec::new();
     match write(events, &mut out) {
         Ok(lost) => Ok((String::from_utf8(out).expect("MarkDown is UTF-8"), lost)),
-        Err(Error::Stream(e)) => Err(e),
-        Err(Error::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
+        Err(WriteError::Stream(e)) => Err(e),
+        Err(WriteError::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
     }
 }

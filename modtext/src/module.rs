@@ -245,6 +245,7 @@ pub struct Processor {
     sugar: Vec<Sugar>,
     rewrite: Option<RewriteFn>,
     html: Option<HtmlFn>,
+    takes_literals: bool,
 }
 
 impl Processor {
@@ -258,6 +259,7 @@ impl Processor {
             sugar: Vec::new(),
             rewrite: None,
             html: None,
+            takes_literals: false,
         }
     }
 
@@ -297,6 +299,14 @@ impl Processor {
     /// Only allow blocks directly inside a block of `parent`.
     pub fn inside(mut self, parent: &str) -> Self {
         self.parent = Some(parent.to_string());
+        self
+    }
+
+    /// Take the text of a literal which names this processor, as its body.  With this, text
+    /// written `` `[name] like this` `` or in a literal block named for the processor is a
+    /// block of the processor instead of a literal.
+    pub fn takes_literals(mut self) -> Self {
+        self.takes_literals = true;
         self
     }
 
@@ -341,6 +351,10 @@ impl Processor {
 
     pub fn parent(&self) -> Option<&str> {
         self.parent.as_deref()
+    }
+
+    pub fn is_given_literals(&self) -> bool {
+        self.takes_literals
     }
 
     pub fn rewrite_fn(&self) -> Option<&RewriteFn> {

@@ -4,40 +4,9 @@
 //! The output is itself valid %Text and parses back to the same document.  The root block is
 //! implied: its children are printed as the top-level blocks of the output.
 
-use crate::event::{Balance, Event, Param, StreamError, Tag};
+use crate::event::{Balance, Event, Param, StreamError, Tag, WriteError};
 use crate::module::{Body, Language};
-use std::fmt;
 use std::io;
-
-#[derive(Debug)]
-pub enum Error {
-    /// The events were not one well-formed document.
-    Stream(StreamError),
-    Io(io::Error),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Stream(e) => e.fmt(f),
-            Error::Io(e) => e.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<StreamError> for Error {
-    fn from(e: StreamError) -> Self {
-        Error::Stream(e)
-    }
-}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        Error::Io(e)
-    }
-}
 
 struct Frame {
     raw: bool,
@@ -50,7 +19,7 @@ pub fn write<'a, W: io::Write>(
     events: impl IntoIterator<Item = Event<'a>>,
     language: &Language,
     out: &mut W,
-) -> Result<(), Error> {
+) -> Result<(), WriteError> {
     let mut balance = Balance::default();
     let mut stack: Vec<Frame> = Vec::new();
     let mut buffer = String::new();
@@ -130,8 +99,8 @@ pub fn to_string<'a>(
     let mut out = Vec::new();
     match write(events, language, &mut out) {
         Ok(()) => Ok(String::from_utf8(out).expect("long form is UTF-8")),
-        Err(Error::Stream(e)) => Err(e),
-        Err(Error::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
+        Err(WriteError::Stream(e)) => Err(e),
+        Err(WriteError::Io(e)) => unreachable!("writing to memory cannot fail: {e}"),
     }
 }
 

@@ -437,7 +437,12 @@ fn every_sink_rejects_malformed_streams_the_same_way() {
             other => panic!("{events:?}: {other:?}"),
         }
     }
-    assert!(Doc::from_bytes(b"definitely not a document").is_err());
+    assert_eq!(Doc::from_bytes(b"definitely not a document").err(), Some(ir::ReadError::NotADocument));
+    assert_eq!(Doc::from_bytes(b"").err(), Some(ir::ReadError::NotADocument));
+    // A stored document says what it is, and what is damaged is not read.
+    let stored = compile("some *text*");
+    assert!(ir::is_document(&stored) && &stored[4..8] == b"MTX1");
+    assert!(matches!(Doc::from_bytes(&stored[..stored.len() / 2]).err(), Some(ir::ReadError::Malformed(_))));
 }
 
 #[test]
@@ -667,4 +672,48 @@ fn shorthand_which_could_not_be_read_is_refused_when_the_language_is_made() {
     assert_eq!(why, "a parameter or body must be followed by a literal");
     // A processor which holds blocks cannot be written within text.
     assert!(refused(x().body(modtext::module::Body::Blocks).sugar(Sugar::delimiter("^", []))).is_some());
+}
+
+#[test]
+fn html_in_a_document_can_be_shown_instead_of_written() {
+    let src = "a %Html{<script>x()</script>} b\n\n%HtmlBlock{<div onclick=\"x()\">\n}";
+    let shown = html::Options { raw_html: false };
+    let mut out = Vec::new();
+    html::render_with(lang().parse(src, &Diagnostics::new()), lang(), shown, &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "<p>a &lt;script&gt;x()&lt;/script&gt; b</p>\n<pre>&lt;div onclick=&quot;x()&quot;&gt;\n</pre>\n"
+    );
+    assert!(fragment(src).contains("<script>x()</script>"));
+}
+
+#[test]
+fn a_literal_which_names_a_processor_is_handed_to_it() {
+    fn shout<'a>(block: Vec<Event<'a>>, _: &Language) -> Vec<Event<'a>> {
+        let upper = |event| match event {
+            Event::Text(text) => Event::Text(text.to_uppercase().into()),
+            other => other,
+        };
+        block.into_iter().map(upper).collect()
+    }
+    let extras = Module::new("extras")
+        .with(Processor::inline("Shout").takes_literals().rewrite(shout).html(|_, _| Ok(Handling::wrap("<b>", "</b>"))))
+        .with(Processor::inline("Quiet").html(|_, _| Ok(Handling::wrap("<i>", "</i>"))));
+    let language = Language::new(standard::modules().into_iter().chain([extras])).unwrap();
+    let diagnostics = Diagnostics::new();
+    let src = "say `[Shout] it *loud*` and `[Quiet] not this` and `[rust] nor this`\n\n```Shout\na block\n```\n\n```escape\n<left> *be*\n```\n";
+    assert_eq!(
+        html::to_string(language.parse(src, &diagnostics), &language).unwrap(),
+        // The text is the processor's body as it stands: nothing in it is markup.  A processor
+        // which has not asked for literals is only a name on one.
+        "<p>say <b>IT *LOUD*</b> and <code data-processor=\"Quiet\">not this</code> and \
+         <code data-processor=\"rust\">nor this</code></p>\n<p><b>A BLOCK\n</b></p>\n\
+         <p><span data-escaped>&lt;left&gt; *be*\n</span></p>\n"
+    );
+    assert!(diagnostics.is_empty(), "{:?}", problems(src, &diagnostics));
+    // What is stored is the block it became.
+    assert_eq!(
+        longform::to_string(language.parse("`[Shout] hi`", &diagnostics), &language).unwrap(),
+        "%Paragraph{%Shout{HI}}\n"
+    );
 }

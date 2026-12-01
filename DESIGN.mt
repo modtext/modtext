@@ -71,7 +71,12 @@ any document is read.
 There is one definition of a document's structure: the flatbuffer schema in
 `schema/flatbuffers/storage.fbs`.  The builder writes it from events, interning
 processor names and symbols into the document's tables, and the reader walks it
-in place.  What is stored is the document after the rewrite pass.
+in place.  What is stored is the document after the rewrite pass.  A stored
+document begins by saying what it is and which version of the schema wrote it,
+and one which does not is not read.
+
+The code which reads and writes that form is generated from the schema and kept
+in the repository, so building %Text needs no other tool.
 
 ## What a document may hold, and what is made from it
 

@@ -2,7 +2,7 @@
 
 use crate::event::{Event, Param, Tag};
 use crate::html::{escape, Context, Handling};
-use crate::module::{Body, Capture, Language, Module, ParamKind, Part, Processor, Sugar};
+use crate::module::{Body, Capture, Language, Level, Module, ParamKind, Part, Processor, Sugar};
 use std::borrow::Cow;
 
 /// Every standard module.  Add your own to these to extend the language.
@@ -153,6 +153,41 @@ pub fn styles() -> Module {
     )
 }
 
+/// Hand the text of a literal to the processor it names, if that processor takes literals: the
+/// literal becomes a block of that processor with the text as its body.  A name which is not
+/// such a processor is only a name, as a language is on a listing of code.
+fn hand_over<'a>(mut block: Vec<Event<'a>>, language: &Language) -> Vec<Event<'a>> {
+    let Some(Event::Start(literal)) = block.first() else {
+        return block;
+    };
+    let [Param::Symbol(name)] = literal.params.as_slice() else {
+        return block;
+    };
+    let Some(target) = language.get(name).filter(|processor| processor.is_given_literals()) else {
+        return block;
+    };
+    let span = literal.span;
+    let stands_alone = language.level(&literal.processor) == Level::Block;
+    block[0] = Event::Start(Tag {
+        processor: Cow::Owned(target.name().to_string()),
+        params: Vec::new(),
+        span,
+    });
+    // A block of text standing on its own is a paragraph.
+    if let Some(paragraph) = language.paragraph().filter(|_| stands_alone && target.level() == Level::Inline) {
+        block.insert(
+            0,
+            Event::Start(Tag {
+                processor: Cow::Owned(paragraph.to_string()),
+                params: Vec::new(),
+                span,
+            }),
+        );
+        block.push(Event::End);
+    }
+    block
+}
+
 /// Text which is not markup.
 pub fn literals() -> Module {
     fn processor_attr(tag: &Tag) -> String {
@@ -168,6 +203,7 @@ pub fn literals() -> Module {
             Processor::inline("Literal")
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
+                .rewrite(hand_over)
                 .sugar(Sugar::text([Part::Lit("`"), Part::Body, Part::Lit("`")]))
                 .sugar(Sugar::text([
                     Part::Lit("`["),
@@ -184,6 +220,7 @@ pub fn literals() -> Module {
             Processor::block("LiteralBlock")
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
+                .rewrite(hand_over)
                 .sugar(Sugar::Fence { fence: "```" })
                 .html(|tag, _| {
                     let open = format!("<pre><code{}>", processor_attr(tag));
@@ -193,6 +230,7 @@ pub fn literals() -> Module {
         .with(
             Processor::inline("escape")
                 .body(Body::Raw)
+                .takes_literals()
                 .html(wrap("<span data-escaped>", "</span>")),
         )
 }
@@ -369,15 +407,20 @@ pub fn footnotes() -> Module {
 /// is written as it is, and it is not shown to the reader as text.  For text to be passed
 /// through to some later stage untouched and marked as such, there is `escape`.
 pub fn html() -> Module {
-    let raw = |close: &'static str| {
-        move |_: &Tag, _: &Context| {
-            Ok(Handling::Raw {
-                open: "".into(),
-                close: close.into(),
+    // When HTML is not to be written as HTML, it is shown as the text it is.
+    let raw = |shown_open: &'static str, shown_close: &'static str| {
+        move |_: &Tag, context: &Context| {
+            Ok(if context.options.raw_html {
+                Handling::Raw {
+                    open: "".into(),
+                    close: "".into(),
+                }
+            } else {
+                Handling::wrap(shown_open, shown_close)
             })
         }
     };
     Module::new("html")
-        .with(Processor::inline("Html").body(Body::Raw).html(raw("")))
-        .with(Processor::block("HtmlBlock").body(Body::Raw).html(raw("")))
+        .with(Processor::inline("Html").body(Body::Raw).html(raw("", "")))
+        .with(Processor::block("HtmlBlock").body(Body::Raw).html(raw("<pre>", "</pre>\n")))
 }
