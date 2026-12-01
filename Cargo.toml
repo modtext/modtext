@@ -8,8 +8,6 @@ members = [
 resolver="2"
 
 [workspace.dependencies]
-flatbuffers = "=24.3.25"
+flatbuffers = "=25.12.19"
 schema = { path = "schema" }
 
-[workspace.build-dependencies]
-flatbuffers-build = "0.2.0" # +flatc-24.3.25

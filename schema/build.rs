@@ -1,12 +1,6 @@
 fn main() {
-    let schema_files = ["flatbuffers/storage.fbs"];
-    flatbuffers_build::BuilderOptions::new_with_files(&schema_files)
-        .set_symlink_directory("src/generated")
+    // Generated code lands in `${OUT_DIR}/flatbuffers` and is `include!`d from src/lib.rs.
+    flatbuffers_build::BuilderOptions::new_with_files(["flatbuffers/storage.fbs"])
         .compile()
         .expect("flatbuffer compilation failed");
-
-    // Done by flatbuffers-build in .compile()
-    // for f in schema_files {
-    //     println!("cargo::rerun-if-changed={}", f);
-    // }
 }
