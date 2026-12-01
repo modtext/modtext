@@ -235,6 +235,9 @@ which carries HTML renders as MarkDown does.  When rendering documents from
 people who should not be able to run scripts in a reader's browser, pass
 `--no-raw-html`, and that HTML is shown as text.
 
+Syntax highlighting for Vim and Neovim is in `editors/vim`, with how to install
+it.
+
 # Working with MarkDown
 
 %Text reads MarkDown and writes it.  A MarkDown file becomes the same document
