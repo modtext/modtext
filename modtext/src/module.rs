@@ -204,9 +204,9 @@ pub enum Sugar {
     Text(Pattern),
     /// A pattern which is a whole line.  A body, if there is one, is the rest of the line.
     Line(Pattern),
-    /// Lines between a line beginning with `fence` and a line consisting of it.  Anything after
-    /// the opening fence is passed as a parameter.
-    Fence { fence: &'static str },
+    /// Lines between a line beginning with at least `min` of `symbol` and a line of nothing
+    /// but at least as many.  Anything after the opening run is passed as a parameter.
+    Fence { symbol: char, min: usize },
     /// Lines beginning `marker) `, each of which is a block of the processor named `item`,
     /// passed its marker.
     List { item: &'static str },
@@ -533,7 +533,7 @@ pub struct Language {
     openers: Vec<Vec<usize>>,
     /// The literals which close a body, by the byte they begin with, longest first.
     closers: Vec<Vec<&'static str>>,
-    fence: Option<(&'static str, String)>,
+    fences: Vec<(char, usize, String)>,
     list: Option<(String, &'static str)>,
     /// The first processor to say it is each thing to MarkDown.
     markdown_roles: HashMap<Role, (String, Vec<Param<'static>>)>,
@@ -601,7 +601,7 @@ impl Language {
             line_rules: Vec::new(),
             openers: vec![Vec::new(); 256],
             closers: vec![Vec::new(); 256],
-            fence: None,
+            fences: Vec::new(),
             list: None,
             markdown_roles: HashMap::new(),
             passes: Vec::new(),
@@ -643,8 +643,14 @@ impl Language {
                         }
                         language.line_rules.push(rule);
                     }
-                    Sugar::Fence { fence } => {
-                        only(&mut language.fence, (*fence, name.clone()), "fenced lines")?;
+                    Sugar::Fence { symbol, min } => {
+                        if !symbol.is_ascii_punctuation() || *min == 0 {
+                            return Err(bad(format!("`{symbol}` cannot be a fence")));
+                        }
+                        if language.fences.iter().any(|(other, ..)| other == symbol) {
+                            return Err(LanguageError::SugarConflict(format!("fences of `{symbol}`")));
+                        }
+                        language.fences.push((*symbol, *min, name.clone()));
                     }
                     Sugar::List { item } => {
                         only(&mut language.list, (name.clone(), *item), "lists")?;
@@ -783,8 +789,9 @@ impl Language {
         self.line_rules.iter().find_map(|rule| match_line(rule, line))
     }
 
-    pub fn fence(&self) -> Option<(&'static str, &str)> {
-        self.fence.as_ref().map(|(fence, name)| (*fence, name.as_str()))
+    /// The fences there are: the symbol, how many of it open one, and the processor.
+    pub fn fences(&self) -> impl Iterator<Item = (char, usize, &str)> {
+        self.fences.iter().map(|(symbol, min, name)| (*symbol, *min, name.as_str()))
     }
 
     /// The list processor and its item processor.

@@ -176,13 +176,17 @@ impl<'a> Parser<'a> {
             return Some(true);
         }
         if let Some((info, fence, name)) = fenced(language, text) {
+            let closes = |text: &str| {
+                let text = text.trim_end();
+                text.len() >= fence.len() && text.chars().all(|c| fence.starts_with(c))
+            };
             // The text of a literal block is its lines, each with its line ending.
             let mut lines = Vec::new();
             let mut cursor = next;
             let mut closed = false;
             while let Some(l) = self.line(cursor, scope) {
                 cursor = l.next;
-                if l.text.trim_end() == fence {
+                if closes(l.text) {
                     closed = true;
                     break;
                 }
@@ -491,9 +495,13 @@ fn offset(src: &str, part: &str) -> usize {
 }
 
 /// A fenced block's opening line: what follows the fence, the fence, and the processor.
-pub(crate) fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'static str, &'a str)> {
-    let (fence, name) = language.fence()?;
-    Some((line.strip_prefix(fence)?, fence, name))
+pub(crate) fn fenced<'a>(language: &'a Language, line: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+    language.fences().find_map(|(symbol, min, name)| {
+        let length: usize = line.chars().take_while(|c| *c == symbol).map(char::len_utf8).sum();
+        let (fence, info) = line.split_at(length);
+        // What follows cannot hold the symbol, or a line of text with a run of it would open one.
+        (fence.chars().count() >= min && !info.contains(symbol)).then_some((info, fence, name))
+    })
 }
 
 pub(crate) fn is_ident(s: &str) -> bool {

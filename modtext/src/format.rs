@@ -99,7 +99,7 @@ impl Printer<'_> {
         let language = self.language;
         let name = tag.processor.as_ref();
         language.paragraph() == Some(name)
-            || language.fence().is_some_and(|(_, fence)| fence == name)
+            || language.fences().any(|(.., fence)| fence == name)
             || language.list().is_some_and(|(list, _)| list == name)
             || language.line_rules().iter().any(|rule| rule.processor == name)
             || (children.iter().all(|child| self.stands_alone(child))
@@ -141,7 +141,7 @@ impl Printer<'_> {
         if let Some(line) = lines.find_map(|rule| self.line(rule, tag, children)) {
             return Some(line);
         }
-        if let Some((fence, _)) = language.fence().filter(|(_, n)| *n == name) {
+        if let Some((symbol, min, _)) = language.fences().find(|(.., n)| *n == name) {
             let info = match tag.params.as_slice() {
                 [] => "",
                 [Param::Symbol(info) | Param::Str(info)] => info.as_ref(),
@@ -150,7 +150,12 @@ impl Printer<'_> {
             let text = text_of(children)?;
             let fits = !info.contains('\n')
                 && (text.is_empty() || text.ends_with('\n'))
-                && text.lines().all(|line| line.trim_end() != fence);
+                && !info.contains(symbol);
+            // Longer than any run of the symbol which begins a line of the text, so that none
+            // of them closes it.
+            let run = |line: &str| line.chars().take_while(|c| *c == symbol).count();
+            let length = text.lines().map(run).max().map_or(min, |longest| min.max(longest + 1));
+            let fence = symbol.to_string().repeat(length);
             return fits.then(|| format!("{fence}{info}\n{text}{fence}"));
         }
         if let Some((_, item)) = language.list().filter(|(n, _)| *n == name) {

@@ -148,9 +148,10 @@ inside it is shown as text.
 A document is read a line at a time into a sequence of top-level blocks.  Blank
 lines separate them.  In order of precedence:
 
--) A line beginning with three backticks opens a literal block, which runs to
-the next line consisting of three backticks.  A literal block which is never
-closed is an error.
+-) A line beginning with three or more backticks opens a literal block, which
+runs to the next line consisting of at least as many.  So a literal block which
+itself holds a line of three backticks is written with four.  A literal block
+which is never closed is an error.
 -) A line beginning with one to six octothorpes and a space is a heading.
 -) A line beginning with a semicolon is a comment.
 -) A line beginning with a block stands alone, outside any paragraph, unless the

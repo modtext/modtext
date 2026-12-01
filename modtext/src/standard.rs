@@ -236,7 +236,7 @@ pub fn literals() -> Module {
                 .body(Body::Raw)
                 .optional_params([ParamKind::Name])
                 .rewrite(hand_over)
-                .sugar(Sugar::Fence { fence: "```" })
+                .sugar(Sugar::Fence { symbol: '`', min: 3 })
                 .html(|tag, _| {
                     let open = format!("<pre><code{}>", processor_attr(tag));
                     Ok(Handling::wrap(open, "</code></pre>\n"))
