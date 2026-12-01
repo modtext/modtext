@@ -1,3 +1,5 @@
+; README.md is this file written as MarkDown: modtext markdown README.mt -o README.md
+
 # The %Text (ModText) Modular Text Modification System
 
 %Text (pronounced "mod text") is a text-based markup system.  The tenets of %Text
@@ -11,8 +13,8 @@ In that order.
 
 The %Text name represents two things: a modular text modification system and a
 default set of modules which define a markup language.  This file was written in
-the %Text markup system.  It is theoretically possible to implement MarkDown or
-other markup systems /using/ %Text.
+the %Text markup system.  Other markup systems can be read into %Text and
+written from it, as MarkDown is.
 
 %Text markup is a bit of throwback to old "colloquial" bulletin board (BB)
 markup systems.  Unlike the hard to remember and visually indistinct nesting of
@@ -200,6 +202,39 @@ left unpaired between the two are plain text.
 -) A symbol which neither opens nor closes anything is plain text, and is not an
 error.  So and/or, snake\_case and 2 * 3 need no escaping.
 
+# Using %Text
+
+%Text is written in Rust, and needs nothing else to build.
+
+```
+cargo install --path modtext
+```
+
+That gives you the `modtext` command.
+
+```
+modtext render notes.mt -o notes.html
+modtext check notes.mt
+modtext format notes.mt
+modtext expand notes.mt
+modtext compile notes.mt -o notes.mtb
+```
+
+-) `render` writes HTML.  With `--fragment` it leaves out the page around it.
+-) `check` reports what is wrong with a document, with the line and column of
+each problem, and writes nothing.
+-) `format` writes the document as %Text, as a person would write it.
+-) `expand` writes it in the long form shown below.
+-) `compile` writes its stored form, which every command reads as readily as
+source.
+
+A document with problems makes the command fail, and nothing is written for it.
+
+HTML held in a document is written into the page as it is, so that MarkDown
+which carries HTML renders as MarkDown does.  When rendering documents from
+people who should not be able to run scripts in a reader's browser, pass
+`--no-raw-html`, and that HTML is shown as text.
+
 # Working with MarkDown
 
 %Text reads MarkDown and writes it.  A MarkDown file becomes the same document
@@ -235,8 +270,6 @@ with a warning.
 %Text has no shorthand yet for links, images, rules, tables, footnotes or
 quotations of several paragraphs.  They are written in the long form.
 
-# FAQ
-
 # Peaking behind the curtain
 
 Most editors of %Text documents will only ever interact with the high-level
@@ -263,3 +296,20 @@ passed to the `Style` processor are both symbols, not strings.  They have a
 unique singleton type which makes processing fast, simple, and allows for
 straightfoward error generation.  The single-argument form of the Style
 processor takes an enum of bold|italic|underline|strikethrough.
+
+# Status
+
+This is version 0.1.  It does what this file says, and these things are not
+settled:
+
+-) How blocks nest, and what makes an item of a list hold paragraphs, are new
+rules and may change.
+-) The stored form says which version of it wrote a document, and makes no
+promise yet that a later version will read an earlier one's.
+-) Links, images, tables and quotations have no shorthand yet.
+-) Modules are written in Rust and built into the program.
+
+# Licence
+
+%Text is yours to use under either the MIT licence or the Apache licence,
+version 2.0, as you prefer.  They are in `LICENSE-MIT` and `LICENSE-APACHE`.

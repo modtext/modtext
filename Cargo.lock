@@ -29,8 +29,15 @@ name = "modtext"
 version = "0.1.0"
 dependencies = [
  "flatbuffers",
+ "modtext-schema",
  "pulldown-cmark",
- "schema",
+]
+
+[[package]]
+name = "modtext-schema"
+version = "0.1.0"
+dependencies = [
+ "flatbuffers",
 ]
 
 [[package]]
@@ -58,13 +65,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "schema"
-version = "0.1.0"
-dependencies = [
- "flatbuffers",
 ]
 
 [[package]]

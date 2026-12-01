@@ -1,7 +1,13 @@
 [package]
+name = "modtext-schema"
+description = "The stored form of a %Text (ModText) document"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
 name = "schema"
-version = "0.1.0"
-edition = "2021"
 
 [dependencies]
 flatbuffers = { workspace = true }
